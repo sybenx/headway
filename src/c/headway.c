@@ -187,7 +187,7 @@ static int yard_out(void) {
 #define STOPCD_KEY 5
 #define ROW_TIMETABLE 1   // the system has live times and this has none
 #define ROW_LAST 2        // the day's last to there
-typedef struct { int32_t at; uint8_t col[3], flags; char routes[12], to[18]; } CdRow;   // routes: 2,5
+typedef struct { int32_t at; uint8_t col[3], flags; char routes[12], to[20]; } CdRow;   // routes: 2,5
 static struct {
   uint8_t n, cur;      // cur: the row chosen
   bool live_sys;       // the system has live times: the phone is asked again near the end
@@ -1638,7 +1638,7 @@ static struct {
   int n, nb;
   struct { const char *t; GFont f; int16_t x, y; bool dim; } l[LN_MAX];   // x, y on the screen
   struct { char t[8]; int16_t x, y, w, gx, gy; uint8_t col; } b[BD_MAX];
-  char to[2][24], num[2][8], name[24], note[12], alt[28], day[10], clock[10];
+  char to[2][25], num[2][8], name[24], note[12], alt[28], day[10], clock[10];
 } s_ln;
 static int cap_of(GFont f) { return barlow_metrics(measure("8", f).h).cap; }
 // A line of text ending at the logical x end, its capitals' top at y.
@@ -2256,9 +2256,9 @@ static void layout_to(int k, int i, const Frame *fr, int start, int y) {
   for (int c = 0; c < len && nb < 3; c++) if (d->routes[c] == ',') at[nb++] = c + 1;
   for (int b = nb - 1; b >= 0; b--) {
     const int stop = b == nb - 1 ? len : at[b + 1] - 1;
-    x = badge_put(d->routes + at[b], stop - at[b], d->col[b], x, y) - (b ? BADGE_H / 7 : 0);
+    x = badge_put(d->routes + at[b], stop - at[b], d->col[b], x, y) - (b ? sc(1) : 0);
   }
-  x -= sc(3);
+  x -= sc(2);
   char *to = s_ln.to[k];
   if (!d->to[0]) return;
   snprintf(to, sizeof(s_ln.to[k]), "TO %s", d->to);
@@ -2279,7 +2279,7 @@ static void layout_stop(const struct tm *t, const Frame *fr, const Frame *band, 
   s_ln.n = s_ln.nb = 0;
   const int to_y = s_bk.block_y - TO_GAP - BADGE_H;
   const int cl = cap_of(s_f_label), big = cap_of(s_f_bigdate), note_y = to_y - LINE_GAP - cl, name_y = note_y - LINE_GAP - cl - 1;
-  const int date_end = s_bk.show_date ? fr->start + s_bk.date_w + sc(4) : fr->start;
+  const int date_end = s_bk.show_date ? fr->start + s_bk.date_w + sc(2) : fr->start;
   // The modules: their figures on the note's line, their icons on the name's.
   layout_band(band, false, band_top, to_y, t);
   if (s_md.n) s_md.y = note_y + cl - s_md.m_val.cap + (s_md.m_val.cap - cl) - s_md.label_h - s_md.lgap;
@@ -2302,7 +2302,9 @@ static void layout_stop(const struct tm *t, const Frame *fr, const Frame *band, 
     if (!s_cd.alt[0] || peek) return;
     snprintf(s_ln.alt, sizeof(s_ln.alt), "TRY %s", s_cd.alt);
     const int end = row_end(fr, y2, cap_of(s_f_to));
-    fit(s_ln.alt, s_f_to, end - date_end);
+    // Where to go comes before the date, which gives way if it's in its road.
+    if (run_w(s_ln.alt, s_f_to, false, 0) > end - date_end) s_bk.show_date = false;
+    fit(s_ln.alt, s_f_to, end - (s_bk.show_date ? date_end : fr->start));
     line_put(s_ln.alt, s_f_to, end, y2, false);
     format_dist(s_ln.note, sizeof(s_ln.note), s_cd.dist);
     const int y3 = y2 + cap_of(s_f_to) + LINE_GAP;
@@ -2585,7 +2587,6 @@ static void face_update(Layer *layer, GContext *ctx) {
   const time_t now = s_now;
   t = localtime(&now);
   sch = schedule_now(t, now);
-/*DEMO*/
 #ifdef HAS_WAVE
   s_now_min = t->tm_hour * 60 + t->tm_min;
 #endif

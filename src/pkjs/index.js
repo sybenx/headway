@@ -604,7 +604,7 @@ function hubPrep() {
 
 // Where a bus is going, in the letters the watch has and the room it has:
 // whole words, as many as fit.
-var TO_MAX = 17;
+var TO_MAX = 19;
 function goingTo(text) {
   text = plain(text, true);
   if (text.length <= TO_MAX) return text;
