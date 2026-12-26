@@ -2528,7 +2528,7 @@ static void round_frames(Frame *fr, bool peek, bool idle) {
   } else {
     *fr = (Frame){ 30, 203, 46 - sc(TIME_MARGIN_TOP), 208 + sc(DATE_PAD_BOT) };   // and the hub's board, under it
     s_fr_band = (Frame){ 24, 231, 0, 0 };
-    s_fr_foot = (Frame){ 44, 196, 0, idle ? 214 + sc(DATE_PAD_BOT) : 217 };
+    s_fr_foot = (Frame){ 40, 196, 0, idle ? 214 + sc(DATE_PAD_BOT) : 217 };
   }
 }
 #define FR_BAND s_fr_band
