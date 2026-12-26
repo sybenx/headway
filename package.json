@@ -19,7 +19,8 @@
       "basalt",
       "diorite",
       "emery",
-      "flint"
+      "flint",
+      "gabbro"
     ],
     "watchapp": {
       "watchface": true
@@ -173,7 +174,8 @@
           "name": "FONT_TIME_83",
           "file": "fonts/time_83.pfo",
           "targetPlatforms": [
-            "emery"
+            "emery",
+            "gabbro"
           ]
         },
         {
@@ -181,7 +183,8 @@
           "name": "FONT_COUNT_61",
           "file": "fonts/count_61.pfo",
           "targetPlatforms": [
-            "emery"
+            "emery",
+            "gabbro"
           ]
         },
         {
@@ -189,7 +192,8 @@
           "name": "FONT_MOD_21",
           "file": "fonts/mod_21.pfo",
           "targetPlatforms": [
-            "emery"
+            "emery",
+            "gabbro"
           ]
         },
         {
@@ -197,7 +201,8 @@
           "name": "FONT_LABEL_15",
           "file": "fonts/label_15.pfo",
           "targetPlatforms": [
-            "emery"
+            "emery",
+            "gabbro"
           ]
         },
         {
@@ -205,7 +210,8 @@
           "name": "FONT_DATE_17",
           "file": "fonts/date_17.pfo",
           "targetPlatforms": [
-            "emery"
+            "emery",
+            "gabbro"
           ]
         },
         {
@@ -213,7 +219,8 @@
           "name": "FONT_CAP_12",
           "file": "fonts/cap_12.pfo",
           "targetPlatforms": [
-            "emery"
+            "emery",
+            "gabbro"
           ]
         },
         {
@@ -232,7 +239,8 @@
           "name": "FONT_DATE_25",
           "file": "fonts/date_25.pfo",
           "targetPlatforms": [
-            "emery"
+            "emery",
+            "gabbro"
           ]
         },
         {
@@ -251,7 +259,8 @@
           "name": "FONT_COUNT_42",
           "file": "fonts/count_42.pfo",
           "targetPlatforms": [
-            "emery"
+            "emery",
+            "gabbro"
           ]
         },
         {
@@ -270,7 +279,8 @@
           "name": "FONT_TIME_53",
           "file": "fonts/time_53.pfo",
           "targetPlatforms": [
-            "emery"
+            "emery",
+            "gabbro"
           ]
         },
         {
@@ -289,7 +299,8 @@
           "name": "FONT_BOARD_17",
           "file": "fonts/board_17.pfo",
           "targetPlatforms": [
-            "emery"
+            "emery",
+            "gabbro"
           ]
         }
       ]

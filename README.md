@@ -291,8 +291,13 @@ their own timetable.
 ## Platforms
 
 Rectangular displays: `aplite`, `basalt`, `diorite` and `flint` (144×168) and
-`emery` (200×228). The layout is an edge-flush rail on a rectangle, so the
-round `chalk` and `gabbro` are not targeted.
+`emery` (200×228); and one round, `gabbro` (260×260), the Pebble Round 2. The
+older round, `chalk`, is not targeted.
+
+On the round screen the rail is an arc round the half of the rim away from the
+wrist, and everything is drawn at emery's sizes. A circle is a different width
+at every height, so each row has a content box of its own, set in
+`round_frames`. That watch has no heart-rate sensor, so the slot shows steps.
 
 | aplite | diorite | emery | flint |
 |---|---|---|---|

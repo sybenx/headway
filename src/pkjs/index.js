@@ -1,5 +1,6 @@
 // Clay's prebuilt bundle: the SDK's webpack cannot parse Clay's ES6 source.
 var Clay = require('pebble-clay/dist/js/index.js');
+require('./clay-round')(Clay);
 var clayConfig = require('./config.json');
 var clay = new Clay(clayConfig);
 

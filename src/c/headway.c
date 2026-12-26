@@ -379,7 +379,16 @@ static int transit_next(const uint16_t *list, int n, int now_min) {
 
 // ------------------------------------------------------------------ layout
 
+#if defined(PBL_PLATFORM_EMERY) || defined(PBL_PLATFORM_GABBRO)
+#define LARGE 1   // the large fonts, icons and fuel gauge
+#endif
 #define REF_W 144
+// The Round 2 is drawn at the Time 2's sizes: its circle holds that much and no more.
+#ifdef PBL_ROUND
+#define SCALE_W 200
+#else
+#define SCALE_W s_w
+#endif
 
 // Reference metrics, in 144-wide pixels.
 #define RAIL_W        7
@@ -397,7 +406,7 @@ static int transit_next(const uint16_t *list, int n, int now_min) {
 #define LABEL_GAP     2   // number to its MIN, on the baseline
 // Label cap bottom to number cap top. The Gothic label's estimated cap runs a
 // pixel long, two on emery's larger face, so the constant carries the slack.
-#ifdef PBL_PLATFORM_EMERY
+#ifdef LARGE
   #define BLOCK_ROW_GAP 9
 #else
   #define BLOCK_ROW_GAP 8
@@ -418,7 +427,7 @@ static int transit_next(const uint16_t *list, int n, int now_min) {
 // The design's own face. System LECO tops out at 42px, which is half the
 // scale the mock draws, so the numerals ship as a resource and scale per
 // platform. Labels stay in the system Gothic the build notes ask for.
-#ifdef PBL_PLATFORM_EMERY
+#ifdef LARGE
   #define RES_TIME  RESOURCE_ID_FONT_TIME_83
   #define RES_COUNT RESOURCE_ID_FONT_COUNT_61
   #define RES_MOD   RESOURCE_ID_FONT_MOD_21
@@ -453,7 +462,7 @@ static Layer *s_face;
 static int s_last_remaining = -1;
 static int16_t s_w = REF_W;   // display width, for scaling
 
-static int sc(int v) { return (v * s_w + REF_W / 2) / REF_W; }
+static int sc(int v) { return (v * SCALE_W + REF_W / 2) / REF_W; }
 
 // x of a logical box, measured from the wrist edge, mapped to the screen.
 static int16_t mapx(int lx, int w) {
@@ -677,7 +686,7 @@ static int wx_kind(int code) {
 // The sky, one pattern per kind. Every cloud is the same silhouette — a
 // raised lump beside a lower shoulder on a flat base — so the family reads
 // as one; what falls from it is what changes.
-#if !defined(PBL_PLATFORM_APLITE) && !defined(PBL_PLATFORM_EMERY)
+#if !defined(PBL_PLATFORM_APLITE) && !defined(LARGE)
 #define SKY_144 1   // the 144 px colour and Pebble 2 watches: the 10 and the 21
 #endif
 // ---- the skies, drawn at the sizes the face draws them: the module icon
@@ -718,7 +727,7 @@ static const uint8_t SKY_10[7][25] = {
     0x0A, 0x00, 0xA8, 0x02, 0x00, 0x0A, 0x00, 0x28, 0x00,
   },
 };
-#if defined(PBL_PLATFORM_EMERY)
+#if defined(LARGE)
 static const uint8_t SKY_14[7][49] = {
   { // sun
     0x00, 0x20, 0x00, 0x00, 0x00, 0x02, 0x00, 0x20, 0x00, 0x80, 0x00, 0x08, 0x00, 0x02, 0x00, 0xA8,
@@ -831,7 +840,7 @@ static const uint8_t SKY_21[7][111] = {
   },
 };
 #endif
-#if defined(PBL_PLATFORM_EMERY)
+#if defined(LARGE)
 static const uint8_t SKY_29[7][211] = {
   { // sun
     0x00, 0x00, 0x00, 0xA8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xA0, 0x02, 0x00, 0x00, 0x00, 0x00,
@@ -978,7 +987,7 @@ static void icon_weather(GContext *ctx, GRect r, int code, GColor base, GColor t
   const int box = r.size.w < r.size.h ? r.size.w : r.size.h;
   const uint8_t *p = SKY_10[k];
   int n = 10;
-#if defined(PBL_PLATFORM_EMERY)
+#if defined(LARGE)
   if (box >= 29) { p = SKY_29[k]; n = 29; } else if (box >= 14) { p = SKY_14[k]; n = 14; }
 #elif defined(SKY_144)
   if (box >= 21) { p = SKY_21[k]; n = 21; }
@@ -1124,6 +1133,7 @@ static GColor on_fill(GColor fill) {
 #endif
 }
 
+#ifndef PBL_ROUND
 // The 7 1/2 and 22 1/2 minute ticks read lighter than the half-hour tick.
 static void draw_soft_tick(GContext *ctx, int16_t x0, int16_t x1, int16_t y) {
 #ifdef PBL_COLOR
@@ -1136,7 +1146,36 @@ static void draw_soft_tick(GContext *ctx, int16_t x0, int16_t x1, int16_t y) {
   }
 #endif
 }
+#endif
 
+#ifdef PBL_ROUND
+// On the round screen the edge is an arc: the half of the rim away from the
+// wrist, from the top of the screen round to its foot. Angles are in degrees
+// from the top along that arc, whichever way the wrist turns it.
+#define ARC_W 13        // the rail; its inner hairline is a further ARC_LINE
+#define ARC_LINE 2
+static void draw_arc(GContext *ctx, GColor c, int inset, int width, int32_t from, int32_t to) {
+  if (to <= from) return;
+  graphics_context_set_fill_color(ctx, c);
+  graphics_fill_radial(ctx, GRect(inset, inset, s_w - 2 * inset, s_w - 2 * inset), GOvalScaleModeFitCircle, width,
+                       s_set.wrist_right ? TRIG_MAX_ANGLE - to : from, s_set.wrist_right ? TRIG_MAX_ANGLE - from : to);
+}
+#define ARC_DEG(d) (TRIG_MAX_ANGLE * (d) / 360)
+static void draw_rail(GContext *ctx, const Schedule *sch, int16_t h) {
+  (void)h;
+  const int32_t half = TRIG_MAX_ANGLE / 2;
+  draw_arc(ctx, s_ink, ARC_W, ARC_LINE, 0, half);
+  // Drains as the headway runs out: full just after a departure, empty at zero.
+  int32_t fill = half * sch->remaining / sch->period;
+  if (fill > half) fill = half;
+  draw_arc(ctx, accent(), 0, ARC_W, half - fill, half);
+  draw_arc(ctx, s_dim, 0, ARC_W, ARC_DEG(45) - ARC_DEG(1) / 2, ARC_DEG(45) + ARC_DEG(1) / 2);
+  draw_arc(ctx, s_ink, 0, ARC_W, ARC_DEG(90) - ARC_DEG(1) / 2, ARC_DEG(90) + ARC_DEG(1) / 2);
+  draw_arc(ctx, s_dim, 0, ARC_W, ARC_DEG(135) - ARC_DEG(1) / 2, ARC_DEG(135) + ARC_DEG(1) / 2);
+  // A stop's countdown pinned: the rail capped, a pin's head at its top.
+  if (AT_STOP()) draw_arc(ctx, s_ink, 0, ARC_W + ARC_LINE, 0, ARC_DEG(5));
+}
+#else
 static void draw_rail(GContext *ctx, const Schedule *sch, int16_t h) {
   const int rail_w = sc(RAIL_W), border = sc(RAIL_BORDER);
   const int16_t rx = mapx(s_w - rail_w, rail_w);           // rail column
@@ -1161,6 +1200,8 @@ static void draw_rail(GContext *ctx, const Schedule *sch, int16_t h) {
   // A stop's countdown pinned (a glance has the hairline, not the rail): the rail capped, a pin's head at its top.
   if (AT_STOP()) graphics_fill_rect(ctx, GRect(rx < bx ? rx : bx, 0, rail_w + border, sc(6)), 0, GCornerNone);
 }
+
+#endif
 
 // Away from the hub the rail is only a hairline, and only through a flick.
 static bool s_quiet_face;   // the plain face is up, so its hairline shows
@@ -1187,6 +1228,11 @@ static void draw_hairline(GContext *ctx, int16_t h) {
   // down the rail's column, near its outer end, clear of the centred face.
   const int32_t left = line_left();
   if (left <= 0) return;
+#ifdef PBL_ROUND
+  draw_arc(ctx, s_ink, 3, 2, 0, TRIG_MAX_ANGLE / 2 * left / 10000);
+  (void)h; (void)border;
+  return;
+#endif
   h = (int16_t)((int32_t)h * left / 10000);
   graphics_fill_rect(ctx, GRect(mapx(s_w - border - sc(2), border), 0, border, h), 0, GCornerNone);
 }
@@ -1292,7 +1338,7 @@ static GColor module_tint(const Module *m) {
   if (s_set.mod_icons != MOD_ICONS_COLOUR) return s_dim;
   switch (m->kind) {
     case MODULE_HR:      return GColorFromHEX(0xFF0055);
-#ifdef PBL_PLATFORM_EMERY
+#ifdef LARGE
     // The Time 2's fuel gauge counts single percents: amber at a tenth, red
     // at a twentieth.
     case MODULE_BATTERY: return GColorFromHEX(m->extra > 10 ? 0x00AA55 : m->extra > 5 ? 0xFFAA00 : 0xFF0000);
@@ -1529,6 +1575,15 @@ static void paint_modules(void) {
 }
 
 typedef struct { int start, end, top, bot; } Frame;   // the content box, in logical x
+#ifdef PBL_ROUND
+// A circle is a different width at every height, so each row has a box of its
+// own: the time's, the band's, and the foot's for the countdown and the date.
+// Set by face_update, clear of the arc where there is one.
+static Frame s_fr_band, s_fr_foot;
+#define TAB_END s_fr_band.end   // a stop's tab hangs with its name, out past the block
+#else
+#define TAB_END fr->end
+#endif
 
 // ---- the second countdown: routes that leave the hub together on their own
 // timetable. It sits at the outer end of the band the modules share, in the
@@ -2365,7 +2420,7 @@ static void layout_block(const struct tm *t, const Schedule *sch, const Frame *f
     s_bk.bw = gw + 2 * pad < s_bk.bh + sc(2) ? s_bk.bh + sc(2) : gw + 2 * pad;
     s_bk.stripe = s_w > REF_W ? 2 : 1;
     s_bk.by = s_bk.block_y - s_bk.bh;
-    s_bk.bl = fr->end - s_bk.bw;
+    s_bk.bl = TAB_END - s_bk.bw;
     s_bk.bx = mapx(s_bk.bl, s_bk.bw);
     s_bk.gx = s_bk.bx + (s_bk.bw - gw + 1) / 2;
     s_bk.gy = s_bk.by + pad - mb.bearing;
@@ -2390,6 +2445,11 @@ static void layout_block(const struct tm *t, const Schedule *sch, const Frame *f
 #endif
 }
 
+#ifdef PBL_ROUND
+#define STRIPE_W (TAB_END - s_bk.block_x)   // out to the tab's edge
+#else
+#define STRIPE_W s_bk.block_w
+#endif
 static void paint_block(int fr_start) __attribute__((noinline));
 static void paint_block(int fr_start) {
   if (s_bk.solid) {
@@ -2422,7 +2482,7 @@ static void paint_block(int fr_start) {
   if (s_bk.badge) {
     const GColor fill = PBL_IF_COLOR_ELSE(GColorFromHEX(s_cd.d[s_cd_cur].col), s_ink);
     graphics_context_set_fill_color(s_ctx, fill);
-    graphics_fill_rect(s_ctx, GRect(mapx(s_bk.block_x, s_bk.block_w), s_bk.block_y, s_bk.block_w, s_bk.stripe), 0, GCornerNone);
+    graphics_fill_rect(s_ctx, GRect(mapx(s_bk.block_x, STRIPE_W), s_bk.block_y, STRIPE_W, s_bk.stripe), 0, GCornerNone);
     graphics_fill_rect(s_ctx, GRect(s_bk.bx, s_bk.by, s_bk.bw, s_bk.bh), 0, GCornerNone);
     graphics_context_set_text_color(s_ctx, PBL_IF_COLOR_ELSE(GColorBlack, s_ground));
     draw_run_s(s_bk.label, s_f_label, s_bk.gx, s_bk.gy, false, 0);
@@ -2455,6 +2515,28 @@ static void paint_block(int fr_start) {
 
 // The frame's clock: the README's screenshots pin it at build time.
 static time_t face_now(void) { return time(NULL); }
+
+#ifdef PBL_ROUND
+// Where each row sits in the circle, measured on it: the arc and its hairline
+// keep to the outer 15 pixels, and the plain face, with neither, runs wider.
+static void round_frames(Frame *fr, bool peek, bool idle) {
+  if (peek) {
+    // A timeline peek leaves a dome, 161 px tall and widest at its foot.
+    *fr = (Frame){ 60, 180, (idle ? 22 : 32) - sc(TIME_MARGIN_TOP_P), 0 };
+    s_fr_band = (Frame){ 26, 222, 0, 0 };
+    s_fr_foot = (Frame){ 26, 226, 0, idle ? 156 + sc(DATE_PAD_BOT) : 154 };
+  } else {
+    *fr = (Frame){ 30, 203, 46 - sc(TIME_MARGIN_TOP), 208 + sc(DATE_PAD_BOT) };   // and the hub's board, under it
+    s_fr_band = (Frame){ 24, 231, 0, 0 };
+    s_fr_foot = (Frame){ 44, 196, 0, idle ? 214 + sc(DATE_PAD_BOT) : 217 };
+  }
+}
+#define FR_BAND s_fr_band
+#define FR_FOOT s_fr_foot
+#else
+#define FR_BAND fr
+#define FR_FOOT fr
+#endif
 
 static void face_update(Layer *layer, GContext *ctx) {
   // A timeline peek slides up over the bottom of the watchface — precisely
@@ -2511,6 +2593,9 @@ static void face_update(Layer *layer, GContext *ctx) {
   fr.end = s_w - sc(RAIL_W) - sc(RAIL_BORDER) - sc(PAD_GUTTER);   // logical right
   fr.top = sc(PAD_TOP);
   fr.bot = b.size.h - sc(PAD_BOTTOM);
+#ifdef PBL_ROUND
+  round_frames(&fr, peek, idle);
+#endif
 
   // The countdown's stop sits in the band where the hub's chips would, while
   // it runs, and the yard's answer takes the place too.
@@ -2526,23 +2611,28 @@ static void face_update(Layer *layer, GContext *ctx) {
     // keep their band, as the design reflows it.
     layout_time(t, &fr, peek ? s_f_time_p : s_f_time, peek ? TIME_MARGIN_TOP_P : TIME_MARGIN_TOP);
     centre_time(&fr);
-    if (idle) layout_idle(t, &fr);
-    else if (peek) layout_block(t, &sch, &fr, s_f_count_s, BLOCK_ROW_GAP_P, false);
-    else layout_block(t, &sch, &fr, s_f_count, BLOCK_ROW_GAP, true);
+#ifdef PBL_ROUND
+    // The plain face hangs every row from the time's outer edge.
+    if (s_quiet_face && !peek) { s_fr_band.end = s_fr_foot.end = fr.end; s_fr_foot.start = 36; }
+    else if (s_quiet_face) s_fr_band.end = s_fr_foot.end = fr.end + 20;
+#endif
+    if (idle) layout_idle(t, &FR_FOOT);
+    else if (peek) layout_block(t, &sch, &FR_FOOT, s_f_count_s, BLOCK_ROW_GAP_P, false);
+    else layout_block(t, &sch, &FR_FOOT, s_f_count, BLOCK_ROW_GAP, true);
     const int band_bot = idle ? s_id.top : s_bk.top;
-    layout_band(&fr, at_hub, s_tm.band_top, band_bot, t);
+    layout_band(&FR_BAND, at_hub, s_tm.band_top, band_bot, t);
     // The quiet face has nothing at the outer end: the modules go there too,
     // in their order, out from under the sleeve.
-    if (idle && s_md.n) s_md.x0 = fr.end - s_md.total + modules_hang();
+    if (idle && s_md.n) s_md.x0 = FR_BAND.end - s_md.total + modules_hang();
 #ifdef HAS_RAIN
     s_rn.show = false;
     // The rain takes the whole column the modules and the date leave free,
     // from under the time to the date's foot.
     if (idle) {
-      int right = s_md.n ? s_md.x0 : fr.end;
+      int right = s_md.n ? s_md.x0 : FR_BAND.end;
       if (s_id.dow_x < right) right = s_id.dow_x;
       if (s_id.date_x < right) right = s_id.date_x;
-      layout_rain(s_tm.band_top, fr.bot - sc(DATE_PAD_BOT), fr.start - sc(8), right - sc(8));
+      layout_rain(s_tm.band_top, FR_FOOT.bot - sc(DATE_PAD_BOT), FR_FOOT.start - sc(8), right - sc(8));
     }
 #endif
     // A flick: the seconds in the colon, on every face, so the gesture is
@@ -2550,7 +2640,7 @@ static void face_update(Layer *layer, GContext *ctx) {
     if (s_sv.lit && !s_tm.secs) layout_secs(t);
     paint_time();
     if (idle) paint_idle();
-    else paint_block(fr.start);
+    else paint_block(FR_FOOT.start);
     paint_modules();
     if (s_gb.show) paint_gb();
     if (s_se.show) paint_stop_el();
