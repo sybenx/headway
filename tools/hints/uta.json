@@ -7,17 +7,21 @@
     "750": "FR"
   },
   "headsigns": {
-    "To University Medical": "U MED",
-    "To University": "U OF U",
-    "To Salt Lake Central": "SL CTRL",
-    "To Central Pointe": "C POINTE",
-    "To Daybreak Parkway": "DAYBREAK",
-    "To Fashion Place West": "FASHION",
-    "To West Valley": "W VALLEY",
-    "To North Temple": "N TEMPLE",
-    "TO DRAPER": "DRAPER",
     "To ": "",
     "TO ": ""
   },
-  "stops": {}
+  "stops": {},
+  "ends": {
+    "UTAH VALLEY UNIVERSITY": "UVU",
+    "BRIGHAM YOUNG UNIVERSITY": "BYU",
+    "WEBER STATE UNIVERSITY": "WEBER STATE",
+    "UNIVERSITY": "U",
+    "WEST JORDAN CITY CENTER": "WEST JORDAN",
+    "WEST VALLEY CENTRAL": "WEST VALLEY",
+    "SERVICES FOR THE BLIND": "BLIND SERVICES",
+    " TRANSIT CENTER": " TC",
+    " STATION": "",
+    " CENTRAL": "",
+    " CAMPUS": ""
+  }
 }

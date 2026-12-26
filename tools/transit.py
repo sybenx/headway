@@ -32,6 +32,7 @@ ap.add_argument('--stops-out', help='directory for the per-stop departure files 
 ap.add_argument('--legacy-out', help='also write the day-type stop files the phones of 1.13.0 and before read (<site>/data/<agency>)')
 ap.add_argument('--data-url', default='', help='where the per-stop files are served from, for the phone')
 ap.add_argument('--live-url', default='', help='where the phone gets predictions: a relay, or with --live-by feed the agency\'s own feed (optional; the schedule never needs it)')
+ap.add_argument('--alerts-url', default='', help="the agency's own GTFS-realtime alerts, which the phone reads to know a closed stop")
 ap.add_argument('--live-by', choices=['stop', 'feed'], default='stop', help='how live times are got: a relay asked by stop ids, or (feed) the agency\'s own GTFS-realtime TripUpdate, read by the phone and matched by trip and place in it')
 ap.add_argument('--margin', type=float, default=3000, help='metres around the outermost stops that still count as the system\'s area')
 ap.add_argument('--today', help='YYYYMMDD the data is built on (default: yesterday, UTC); services wholly before it are left out')
@@ -180,12 +181,97 @@ def landmark(desc, name):
     if plain(d) in (plain(name), plain(name.rsplit(',', 1)[-1])): return ''
     d = re.sub(r'^across from\s+', '', d, flags=re.I)
     return d.split(' / ')[0].strip()
+# An address as people here write it: 285 E 500 N. Only where it starts with
+# its number, so NORTH LOGAN and EAST HIGH keep their words.
+def street(name):
+    if not re.match(r'\d', name): return name
+    for word, letters in (('NORTH', 'N'), ('SOUTH', 'S'), ('EAST', 'E'), ('WEST', 'W'), ('STREET', 'ST'), ('ROAD', 'RD'), ('AVENUE', 'AVE'), ('DRIVE', 'DR')):
+        name = re.sub(r'\b%s\b' % word, letters, name)
+    return name
 def stop_name(s_):
-    address = short(s_['stop_name'], hints.get('stops', {}))
+    address = street(short(s_['stop_name'], hints.get('stops', {})))
     if a.landmarks:
         by = short(landmark(s_.get('stop_desc', ''), s_['stop_name']), hints.get('stops', {}))
         if by and len(by) <= NAME_MAX: return by
     return address
+
+# ---- where a bus is going from a stop, in the words a rider would use: what
+# the watch says beside the route, TO TRANSIT CENTER. A headsign won't do it:
+# half of Connect's routes have none, and INBOUND or NORTH sends nobody to a
+# stop. In order: a line that ends in another town goes there; else the next
+# place ahead that riders know, the hub or one the hints name for the route
+# (heads: a stop's name or landmark, and the word for it); else the trip's
+# end. From another town the hub reads as its town (hints' town).
+# A loop's trips are cut at a stop mid-loop, where the bus just carries on:
+# with nothing known ahead before the cut, it's the loop's first place again.
+TOWN_M = 8000
+trip_stops = {}
+for st in stop_times:
+    trip_stops.setdefault(st['trip_id'], []).append(st)
+for sts in trip_stops.values():
+    sts.sort(key=lambda st: int(st['stop_sequence']))
+stop_by_id = {s_['stop_id']: s_ for s_ in stops_all}
+def off_hub(sid):
+    s_ = stop_by_id[sid]
+    return dist(float(s_['stop_lat']), float(s_['stop_lon']))
+def known_place(route, sid):
+    if a.hub and sid in hub_stops: return 'HUB'
+    s_, heads = stop_by_id[sid], hints.get('heads', {}).get(route, {})
+    word = heads.get((s_.get('stop_desc') or '').strip()) or heads.get(s_['stop_name'].strip())
+    return word.upper() if word else ''
+def end_name(sid):
+    s_ = stop_by_id[sid]
+    if s_['stop_name'] in hints.get('ends', {}): return hints['ends'][s_['stop_name']].upper()
+    parts = s_['stop_name'].split(',')
+    return parts[-1].strip().upper() if len(parts) > 1 else stop_name(s_)
+_going = {}
+def going(tid):
+    """A trip's destination from each of its stops, by place in it."""
+    sts, route = trip_stops[tid], routes[trips[tid]['route_id']]
+    # Trips over the same stops go to the same places.
+    key = (route, trips[tid].get('trip_headsign'), tuple(st['stop_id'] for st in sts))
+    if key in _going: return _going[key]
+    if not a.hub:
+        # Without a hub, the agency's headsign: of two places joined, the last
+        # is where it ends, and one gone round by (via) goes. None, or only a
+        # number: the last stop's name.
+        head = re.split(r'\bvia\b', trips[tid].get('trip_headsign') or '', flags=re.I)[0].split(' - ')[-1]
+        head = re.sub(r'^TO ', '', short(re.sub(r'.*[a-z]/(?=[A-Z])', '', head), hints.get('headsigns', {})))
+        if len(head) < 4 and not re.search(r'[A-Z]', head): head = stop_name(stop_by_id[sts[-1]['stop_id']])
+        for long, brief in hints.get('ends', {}).items(): head = head.replace(long, brief)
+        return _going.setdefault(key, [head] * len(sts))
+    end = sts[-1]['stop_id']
+    away = off_hub(end) > TOWN_M or stop_by_id[end]['stop_name'] in hints.get('ends', {}) and not any(st['stop_id'] in hub_stops for st in sts[1:])
+    places = [known_place(route, st['stop_id']) for st in sts]
+    first = next(iter(hints.get('heads', {}).get(route, {}).values()), '').upper()
+    out = []
+    for i, st in enumerate(sts):
+        # Not a place it has been already on this trip: past Sam's Club and
+        # round its loop, the 9 is on its way back.
+        ahead = next((p for p in places[i + 1:] if p and (p == 'HUB' or p not in places[:i + 1])), '')
+        if away: ahead = end_name(end)
+        elif not ahead: ahead = first if route in hints.get('loops', []) and first else end_name(end)
+        elif ahead == 'HUB': ahead = hints.get('town', 'TRANSIT CENTER') if off_hub(st['stop_id']) > TOWN_M else 'TRANSIT CENTER'
+        out.append(ahead)
+    return _going.setdefault(key, out)
+
+# The stops a route goes on to from each stop, the next few, for when one is
+# closed: [route, id, name, lat, lon], the ones most of its trips go to.
+AFTER = 3
+after = {}
+def stops_after():
+    seen = {}
+    for tid, sts in trip_stops.items():
+        if trips[tid]['service_id'] not in running: continue
+        r = label(routes[trips[tid]['route_id']])
+        for i, st in enumerate(sts[:-1]):
+            on = tuple(x['stop_id'] for x in sts[i + 1:i + 1 + AFTER])
+            seen.setdefault((st['stop_id'], r), collections.Counter())[on] += 1
+    for (sid, r), c in sorted(seen.items()):
+        for nid in c.most_common(1)[0][0]:
+            s_ = stop_by_id[nid]
+            after.setdefault(sid, []).append([r, nid, street(short(s_['stop_name'], hints.get('stops', {}))),
+                                              round(float(s_['stop_lat']), 5), round(float(s_['stop_lon']), 5)])
 
 # The trip a departure belongs to, as GTFS-realtime names it: the agency's
 # trip_id without the -N its variants carry. Only used to lay live
@@ -195,6 +281,8 @@ def base_trip(tid):
 
 if a.stops_out or a.legacy_out:
     per_stop, per_stop_kind = {}, {}
+    place_in = {tid: dict(zip((st['stop_sequence'] for st in sts), going(tid))) for tid, sts in trip_stops.items()}
+    if a.alerts_url: stops_after()
     for st in stop_times:
         t = trips[st['trip_id']]
         if not boards(st): continue
@@ -205,7 +293,8 @@ if a.stops_out or a.legacy_out:
         if t['service_id'] in running:
             # The departure's place in its trip, from the agency's own timetable:
             # a feed that names no stop in its predictions still names this.
-            at_place = (svc_index[t['service_id']], int(st['stop_sequence']))
+            # And where it's going from here.
+            at_place = (svc_index[t['service_id']], int(st['stop_sequence']), place_in[st['trip_id']][st['stop_sequence']])
             per_stop.setdefault(st['stop_id'], set()).add(row + at_place)
         kind = kind_of.get(t['service_id'])
         if kind: per_stop_kind.setdefault(st['stop_id'], {}).setdefault(kind, set()).add(row)
@@ -229,7 +318,7 @@ if a.stops_out or a.legacy_out:
                     g = group.get(s1['stop_id'], group.get(s2['stop_id'], len(set(group.values())) + 1))
                     group[s1['stop_id']] = group[s2['stop_id']] = g
 
-    def write(out, rows_of, body, extra, grouped):
+    def write(out, rows_of, body, extra, grouped, on=None):
         os.makedirs(os.path.join(out, 'stops'), exist_ok=True)
         index, files = [], []
         # The version of this cut of the timetable, from the stop files alone: they change when the agency
@@ -241,6 +330,7 @@ if a.stops_out or a.legacy_out:
             sid = s_['stop_id']
             if sid not in rows_of: continue
             content = dict({'id': sid, 'name': stop_name(s_)}, **body(rows_of[sid]))
+            if on and sid in on: content['next'] = on[sid]
             files.append((sid, content))
             version.update(json.dumps(content, separators=(',', ':')).encode())
             entry = [sid, round(float(s_['stop_lat']), 5), round(float(s_['stop_lon']), 5)]
@@ -268,7 +358,7 @@ if a.stops_out or a.legacy_out:
                 hms = st.get('arrival_time') or st.get('departure_time')
                 if i is not None and hms: ends[i] = max(ends[i], mins(hms))
             extra['ends'] = ends
-        write(a.stops_out, per_stop, lambda rows: {'deps': [list(x) for x in sorted(rows)]}, extra, True)
+        write(a.stops_out, per_stop, lambda rows: {'deps': [list(x) for x in sorted(rows)]}, extra, True, after)
     if a.legacy_out:
         write(a.legacy_out, per_stop_kind,
               lambda kinds: {'days': {k: [list(x) for x in sorted(v)] for k, v in kinds.items()}}, {}, False)
@@ -284,6 +374,7 @@ system = {
 }
 if a.live_url: system['live'] = a.live_url
 if a.live_url and a.live_by != 'stop': system['liveBy'] = a.live_by
+if a.alerts_url: system['alerts'] = a.alerts_url
 if a.hub:
     system['hub'] = {'name': a.name, 'lat': lat, 'lon': lon}
     system['routes'] = wanted

@@ -15,10 +15,58 @@
     "150 East 500 North - Route ": "ITC RT ",
     "150 East 500 North": "ITC",
     "150 East 442 North": "ITC",
-    " (Temp Stop)": ""
+    " (Temp Stop)": "",
+    "MLMS": "Mt Logan Middle"
   },
   "loops": [
     "B",
     "G"
-  ]
+  ],
+  "town": "LOGAN",
+  "ends": {
+    "3155 South 500 West": "Nibley",
+    "1020 East 700 North": "USU"
+  },
+  "heads": {
+    "1": {
+      "USU Veterinary Science": "USU",
+      "1450 East 1500 North": "NE Logan"
+    },
+    "2": {
+      "Logan Regional Hospital": "Logan Hospital"
+    },
+    "3": {
+      "771 East Canyon Rd": "Canyon Rd"
+    },
+    "5": {
+      "Across from Cache Valley Hospital": "CV Hospital",
+      "Walmart North (Back)": "Walmart"
+    },
+    "6": {
+      "Aquatic Center": "Aquatic Center"
+    },
+    "7": {
+      "Zootah / Willow Park": "Willow Park",
+      "Rec Center": "Rec Center"
+    },
+    "8": {
+      "BTECH West Campus": "BTECH"
+    },
+    "9": {
+      "Sam's Club": "Sam's Club"
+    },
+    "B": {
+      "La Tormenta /Across from Walmart": "Walmart",
+      "City Center": "City Center",
+      "950 South Main St": "South Walmart",
+      "Richard's Hall": "USU"
+    },
+    "G": {
+      "Walmart": "Walmart",
+      "USU Industrial Science": "USU",
+      "City Center": "City Center",
+      "South Walmart (Back)": "South Walmart",
+      "Zions Bank": "Downtown"
+    }
+  }
 }
