@@ -1,16 +1,16 @@
 # Headway
 
-A Pebble watchface that reads past a sleeve, and knows when you are near a
-bus. Most of the day it is a plain watch: the time, your heart rate and the
-weather, the date. Walk into a transit centre it knows and it becomes a
-countdown to the next departure. Flick your wrist at a stop and it counts
-down to the next bus from there.
+A Pebble watchface with transit countdowns. By default it shows the time,
+heart rate, weather and date. Inside a transit centre it has data for, it
+shows a countdown to the next departure. A wrist flick at a stop shows the
+countdown to the next bus from that stop. The layout is anchored to the
+outer edge of the screen so that it stays readable under a sleeve cuff.
 
 | the watch | at the transit centre | a flick at a stop |
 |---|---|---|
 | ![the watch](screenshots/hero.png) | ![at the hub](screenshots/hub.png) | ![a stop's countdown](screenshots/stop.png) |
 
-## Read past a sleeve
+## Layout under a sleeve
 
 A cuff slides in from the wrist side and uncovers the outer edge first, so
 everything on the face hangs from that edge in order of how much you need
@@ -23,7 +23,7 @@ a countdown the edge is bare, until a flick: then a hairline down it drains
 for as long as the flick's answer stays. On the right wrist the whole layout
 mirrors.
 
-## Out of the box
+## Default face
 
 The time, two modules and the date. The modules are heart rate and the
 weather, drawn as icons in colour: the heart red, the sun yellow by night and
@@ -69,7 +69,8 @@ often.
 **At the hub**, in its hours, the countdown appears: minutes to the next
 departure, at the outer edge. The departure is the timetable's, the next
 minute the hub's routes leave together, worked out by the phone for the day
-from the nightly data, holidays and all; the hours run from the first of
+from the nightly data, holidays and all, with the routes that go over it,
+`ROUTES 1-15`; the hours run from the first of
 those to the last. Five minutes out the block goes solid and the
 watch buzzes once; at zero it reads `NOW` for a minute. The last minute counts
 in seconds. Routes that keep their own timetable get a second countdown as
@@ -84,34 +85,30 @@ beside them, and their last minute counts in seconds too.
 is, and the face answers with a countdown to the next bus from the nearest
 stop, within a range you set, 400 m by default. The bus reads as one stack
 at the outer edge: the stop's name, with how far it is above it when the fix
-puts you off it; the route's tab on the block, its headsign beside it with a
-dot that is filled for a live time and a ring for the timetable's; and the
-big minutes under a stripe in the route's colour. Further than that from every stop a flick shows only
+puts you off it; where the bus is going, `TO TRANSIT CENTER`, with its route's
+badge; and the big minutes. Further than that from every stop a flick shows only
 its seconds, and ends a countdown left from a stop you've walked away from. The face never
 asks for high accuracy; it takes the phone's everyday fix at its word, and
 the nearest stop within that accuracy is yours, with its twin across the road
 and, at a station, every bay. The countdown is the hub's countdown, at any
 stop: solid at five minutes with a buzz, `NOW` in its minute, the last minute
 in seconds. A bus more than an hour off reads as its clock time, `1:21 PM`,
-a size down; a bus another day's has its weekday in the block over the `AM`,
-so the date column is never covered.
+a size down; for one another day the day comes first, `TOMORROW` over
+`6:21 AM`.
 
-A flick is a glance: the countdown stays for as long as the answer is lit,
-a few seconds, a hairline draining down the outer edge as it goes, and then
-the face is itself again. A **double flick**, two within a second and a half,
-pins it: the rail comes down the edge instead, capped at its top like a pin's
-head, and the countdown stays. Pinned, when the bus goes it moves on to the
-stop's next bus, and so on until the day's buses are done, the phone's
-half-hourly look finds you well away from the stop, or a flick lets it go,
-back to the plain face. Nothing is checked meanwhile; it simply runs. A
-double flick before the answer has come pins it as it arrives. (Until 1.34 a
-single flick's countdown stayed like that, for hours after its stop was left
-behind.)
+One flick is all it takes: the countdown stays until its bus has gone or
+you've left the stop, which the phone checks as you walk and every half
+hour. With nothing to count down to, a bus later than an hour off or a
+closed stop, the answer goes with the flick's light instead, a hairline
+draining down the edge.
 
 A stop with more than one route counts down to the soonest bus, whichever
-route. A flick while a glance is up steps to the stop's next route, and
-again to the one after, round to the first, and keeps the glance up; a double
-flick pins the route showing.
+route. Flick again for the next, round to the first. A route that goes both
+ways from one stop shows both, `TO LOGAN` and `TO PRESTON`, each with its
+minutes. One line above says what's worth knowing: `LAST BUS` for the day's
+last to there; `SCHEDULED` where live times exist but not for this bus. A
+stop the agency's alerts say is closed answers `STOP CLOSED`, with the next
+open stop on the route and how far it is.
 
 | a stop's countdown | off the stop | after the last bus |
 |---|---|---|
@@ -156,8 +153,7 @@ Classic has no room for the count. A system names its yard with
 | ![hub](screenshots/stop-hub.png) | ![hub, light](screenshots/stop-hub-light.png) | ![hub, now](screenshots/stop-hub-now.png) |
 
 **Live times.** Where the agency publishes GTFS-realtime, a flick also asks
-for predictions, and a predicted time is marked: the filled dot before the
-countdown's headsign, a small arc above a badge at the hub. With live
+for predictions; at the hub a predicted time has a small arc above its badge. With live
 times the watch asks the phone to look again at five minutes and at one, so
 a late bus moves the countdown before it reads `NOW` on an empty road. A late bus
 moves to the minute it will really leave; a bus that will skip the stop
@@ -189,8 +185,8 @@ Outside those two, a flick can ask [Transitous](https://transitous.org), the
 free, volunteer-run routing service built on every open transit feed it can
 find, for the stops near you and what leaves them, with live times where
 the agency publishes them. It answers as the face's own systems do: a
-countdown to the next bus from the nearest stop, a glance or pinned, a flick
-while it's up for its next route. It is **off unless you turn it on**, and stays so:
+countdown to the next bus from the nearest stop, and a flick
+while it's up for the next route. It is **off unless you turn it on**, and stays so:
 with it on, a flick takes a location fix wherever you are, sends it to
 Transitous rounded to about 100 m (and, at a stop with few departures in
 the first answer, the stop's id alone), and downloads about 50 KB a flick,
@@ -216,9 +212,7 @@ From the Pebble app.
 - **Transit** — automatic (default), countdown everywhere, or off. With it:
   how near the hub counts as at it, how near a stop must be for a flick to
   count down to it, and a switch for the flick. **Flick anywhere, with
-  Transitous** is off unless you turn it on; see above. (The Double flick
-  switch, a flick counting only as the second of two, went in 1.34: a double
-  flick pins now, and a stray single flick costs only a glance.)
+  Transitous** is off unless you turn it on; see above.
 - **Headway** and **departure offset** — for the countdown everywhere: 30,
   20 or 15 minutes, and minutes past the hour. At the hub the timetable
   counts instead.

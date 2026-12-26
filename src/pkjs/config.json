@@ -320,7 +320,7 @@
         "messageKey": "FLICK_ON",
         "label": "Flick for the nearest stop",
         "defaultValue": true,
-        "description": "A flick of the wrist is a glance: the countdown to the next bus from the nearest stop, its route as a tab on the block with the headsign beside it, for a few seconds, a hairline draining down the edge, then the face again. Flick again while it's up for the stop's next route. A double flick (two within a second and a half) pins it: the rail down the edge, capped at its top, and it stays, moving on to the next bus as each goes, until you leave the stop, the day's buses are done, or a flick lets it go. Off, a flick still shows the seconds."
+        "description": "Flick your wrist at a stop to count down to the next bus and see where it's going. It stays until the bus goes or you leave the stop. Flick again for the stop's other routes."
       },
       {
         "type": "toggle",
