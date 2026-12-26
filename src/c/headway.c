@@ -10,6 +10,7 @@
 // offsets, so it holds on emery's 200x228 too.
 
 #include <pebble.h>
+#include "keys.auto.h"   // the message keys as constants (wscript): the SDK's variables take 400 B of the Classic's 24 KB
 // Digits and capitals by hand: ctype's isdigit and toupper brought its 257-byte table, a sixth of the Classic's
 // free heap, for the ten digits and the month and day names strftime writes in English.
 #define IS_DIGIT(c) ((unsigned)((c) - '0') < 10u)
@@ -106,10 +107,8 @@ typedef struct {
   uint16_t km;             // outside every system: how far to the nearest, 0 unknown
   time_t at;
   uint16_t h[H_MAX];
-#ifndef PBL_PLATFORM_APLITE
   char who[2][21];         // who leaves on them: ROUTES 1-15; two such lines,
   uint8_t which[H_MAX];    // and the one each minute of h takes, past 1 for none
-#endif
 } Transit;
 
 // A flick's answer: the hub's lines, or the stop's list the countdown below
@@ -201,6 +200,7 @@ static bool s_cd_shown;   // the face is a stop's this frame
 static bool s_glance;     // with nothing counting down in it: gone with the flick's light
 static int8_t s_cd_cur;   // the row counted to
 static int8_t s_cd_two;   // the same route's other way, under it, or -1
+static bool s_cd_picked;  // the wearer flicked to this row, rather than it being the soonest
 static time_t s_cd_got;   // when the phone last answered
 
 static bool cd_ahead(int i, time_t now) { return i < s_cd.n && now < s_cd.d[i].at + 60; }   // a minute's grace after its time
@@ -627,6 +627,7 @@ static void draw_bits(GContext *ctx, GRect r, const uint16_t *rows,
   }
 }
 
+#ifdef PBL_HEALTH
 // A pair of footprints mid-stride: each is a ball with the heel set off
 // below it, and the two sit at different heights. The break between ball
 // and heel is what makes a print a foot rather than a drop, and the stagger
@@ -647,6 +648,7 @@ static const uint16_t FOOTPRINTS[10] = {
 static void icon_steps(GContext *ctx, GRect r) {
   draw_bits(ctx, r, FOOTPRINTS, 10, 10);
 }
+#endif
 
 static void icon_battery(GContext *ctx, GRect r, int pct, GColor tint) {
   const int16_t h = r.size.h * 3 / 4;
@@ -678,6 +680,7 @@ static const uint16_t BOLT[10] = {
   0x010,  // #....
 };
 
+#ifdef PBL_HEALTH
 static const uint16_t HEART[10] = {
   0x000,  // ..........
   0x186,  // .##....##.
@@ -694,6 +697,7 @@ static const uint16_t HEART[10] = {
 static void icon_heart(GContext *ctx, GRect r) {
   draw_bits(ctx, r, HEART, 10, 10);
 }
+#endif
 
 #define WX_SUN    0
 #define WX_PARTLY 1
@@ -1246,6 +1250,7 @@ static int32_t line_left(void) {
   if (t <= s_sv.seg_at) return s_sv.seg_f;
   return (int32_t)s_sv.seg_f * (s_sv.end_at - t) / (s_sv.end_at - s_sv.seg_at);
 }
+#ifndef PBL_PLATFORM_APLITE
 static void draw_hairline(GContext *ctx, int16_t h) {
   const int border = sc(RAIL_BORDER);
   graphics_context_set_fill_color(ctx, s_ink);
@@ -1263,6 +1268,7 @@ static void draw_hairline(GContext *ctx, int16_t h) {
   h = (int16_t)((int32_t)h * left / 10000);
   graphics_fill_rect(ctx, GRect(mapx(s_w - border - sc(2), border), 0, border, h), 0, GCornerNone);
 }
+#endif
 
 // A module is a caption over a value, as the design draws them — BPM 72,
 // STEPS 4.8K, BATT 64%. Weather captions with the sky itself — CLOUDY 12° —
@@ -1394,8 +1400,10 @@ static GColor module_tint(const Module *m) {
 static void module_draw_icon(GContext *ctx, const Module *m, GRect box) {
   const GColor tint = module_tint(m);
   switch (m->kind) {
+#ifdef PBL_HEALTH
     case MODULE_HR:      graphics_context_set_fill_color(ctx, tint); icon_heart(ctx, box); break;
     case MODULE_STEPS:   icon_steps(ctx, box); break;
+#endif
     case MODULE_BATTERY:
       if (m->charging) {
         // The battery as ever, then the bolt after its nub: yellow on the
@@ -1632,8 +1640,13 @@ static int row_end(const Frame *fr, int y, int h) {
 #define TO_GAP 1
 #define LINE_GAP 6
 #endif
+#ifdef PBL_PLATFORM_APLITE
+#define LN_MAX 6
+#define BD_MAX 4
+#else
 #define LN_MAX 8
 #define BD_MAX 6
+#endif
 static struct {
   int n, nb;
   struct { const char *t; GFont f; int16_t x, y; bool dim; } l[LN_MAX];   // x, y on the screen
@@ -2274,8 +2287,8 @@ static void layout_to(int k, int i, const Frame *fr, int start, int y) {
 static const char *const DAYS[7] = { "SUNDAY", "MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY" };
 // Everything a stop's face has but the modules and, for one bus, the big
 // minutes, which are the block's. foot is the content's last row.
-static void layout_stop(const struct tm *t, const Frame *fr, const Frame *band, int band_top, int foot, bool peek) __attribute__((noinline));
-static void layout_stop(const struct tm *t, const Frame *fr, const Frame *band, int band_top, int foot, bool peek) {
+static void layout_stop(const struct tm *t, const Frame *fr, const Frame *band, int band_top, int foot) __attribute__((noinline));
+static void layout_stop(const struct tm *t, const Frame *fr, const Frame *band, int band_top, int foot) {
   s_ln.n = s_ln.nb = 0;
   const int to_y = s_bk.block_y - TO_GAP - BADGE_H;
   const int cl = cap_of(s_f_label), big = cap_of(s_f_bigdate), note_y = to_y - LINE_GAP - cl, name_y = note_y - LINE_GAP - cl - 1;
@@ -2289,7 +2302,9 @@ static void layout_stop(const struct tm *t, const Frame *fr, const Frame *band, 
   if (s_md.n && s_set.mod_icons != MOD_ICONS_OFF && !s_md.m[s_md.n - 1].big && s_md.m[s_md.n - 1].kind != MODULE_HILO)
     icons_end = band->start + s_md.total - s_md.widths[s_md.n - 1] + module_icon_w(&s_md.m[s_md.n - 1], s_md.icon) + sc(4);
   else if (s_md.n) icons_end = mod_end;
-  if (name_y >= band_top - 1) {
+  // Both ways' rows stand higher: under a timeline peek they take the name's place.
+  const int tall = BADGE_H + sc(3) + big, pair_y = foot - 2 * tall - LINE_GAP - 1;
+  if (name_y >= band_top - 1 && (s_cd_two < 0 || s_cd.shut || pair_y >= name_y + cl)) {
     memcpy(s_ln.name, s_cd.stop, sizeof(s_ln.name));
     const int end = row_end(fr, name_y, cl);
     fit(s_ln.name, s_f_label, end - icons_end);
@@ -2299,7 +2314,7 @@ static void layout_stop(const struct tm *t, const Frame *fr, const Frame *band, 
     // Closed, and where to go instead.
     const int y = to_y + sc(2), y2 = y + big + 2 * LINE_GAP + 1;
     line_put("STOP CLOSED", s_f_bigdate, row_end(fr, y, big), y, false);
-    if (!s_cd.alt[0] || peek) return;
+    if (!s_cd.alt[0] || y2 + cap_of(s_f_to) > foot) return;
     snprintf(s_ln.alt, sizeof(s_ln.alt), "TRY %s", s_cd.alt);
     const int end = row_end(fr, y2, cap_of(s_f_to));
     // Where to go comes before the date, which gives way if it's in its road.
@@ -2308,13 +2323,13 @@ static void layout_stop(const struct tm *t, const Frame *fr, const Frame *band, 
     line_put(s_ln.alt, s_f_to, end, y2, false);
     format_dist(s_ln.note, sizeof(s_ln.note), s_cd.dist);
     const int y3 = y2 + cap_of(s_f_to) + LINE_GAP;
+    if (y3 + cap_of(s_f_to) > foot + sc(PAD_BOTTOM)) return;
     line_put(s_ln.note, s_f_to, row_end(fr, y3, cap_of(s_f_to)), y3, false);
     return;
   }
   const CdRow *d = &s_cd.d[s_cd_cur];
   if (s_cd_two >= 0) {
     // Both ways, a row and its minutes each.
-    const int tall = BADGE_H + sc(3) + big;
     for (int k = 0; k < 2; k++) {
       const int i = k ? s_cd_two : s_cd_cur;
       const int y = foot - tall - (k ? 0 : tall + LINE_GAP + 1), ny = y + BADGE_H + sc(3);
@@ -2388,9 +2403,7 @@ static void layout_block(const struct tm *t, const Schedule *sch, const Frame *f
     }
     if (s_cd.shut) { strcpy(s_bk.num, "0"); s_bk.unit = ""; }
     if (s_bk.bare_block) s_bk.now = s_bk.solid = false;
-  }
-#ifdef HAS_YARD
-  else if (transit_fresh(s_now) && s_tr.state == 1) {
+  } else if (transit_fresh(s_now) && s_tr.state == 1) {
     // At the hub, who leaves: ROUTES 1-15.
     const int now_min = t->tm_hour * 60 + t->tm_min;
     for (int i = 0; i < H_MAX; i++) {
@@ -2399,7 +2412,6 @@ static void layout_block(const struct tm *t, const Schedule *sch, const Frame *f
       break;
     }
   }
-#endif
 
   // At the yard the block is the buses still moving, a label over it; once
   // none are, the minutes since the last stopped, and at fifteen the block
@@ -2612,8 +2624,12 @@ static void face_update(Layer *layer, GContext *ctx) {
   graphics_fill_rect(ctx, full, 0, GCornerNone);
 
   // With nothing counting down the edge is the flick's hairline, draining as its answer goes; else the rail.
+#ifdef PBL_PLATFORM_APLITE
+  if (!s_quiet_face && !s_glance) draw_rail(ctx, &sch, b.size.h);   // no hairline: the seconds in the colon say the flick was heard
+#else
   if (s_quiet_face || s_glance) draw_hairline(ctx, b.size.h);
   else draw_rail(ctx, &sch, b.size.h);
+#endif
 
   fr.start = sc(PAD_WRIST);                                       // logical left
   fr.end = s_w - sc(RAIL_W) - sc(RAIL_BORDER) - sc(PAD_GUTTER);   // logical right
@@ -2652,7 +2668,7 @@ static void face_update(Layer *layer, GContext *ctx) {
 #endif
     }
     const int band_bot = idle ? s_id.top : s_bk.top;
-    if (AT_STOP()) layout_stop(t, &FR_FOOT, &FR_BAND, s_tm.band_top, FR_FOOT.bot - sc(BLOCK_PAD_B), peek);
+    if (AT_STOP()) layout_stop(t, &FR_FOOT, &FR_BAND, s_tm.band_top, FR_FOOT.bot - sc(BLOCK_PAD_B));
     else {
       s_ln.n = s_ln.nb = 0;
       layout_band(&FR_BAND, at_hub, s_tm.band_top, band_bot, t);
@@ -2823,6 +2839,10 @@ static int tuple_int(const Tuple *tp) {
 // face is being read; three at a time after that. None once the answer goes.
 #define DRAIN_SMOOTH_MS 3500   // the light's few seconds, and a little past them
 #define DRAIN_LATE_PX 3
+#ifdef PBL_PLATFORM_APLITE
+static void drain_start(void) {}
+static uint32_t drain_answer(void) { return SV_SHOW_MS; }
+#else
 static void drain_tick(void *data) {
   (void)data;
   s_sv.drain = NULL;
@@ -2863,6 +2883,7 @@ static uint32_t drain_answer(void) {
   s_sv.drain = app_timer_register(0, drain_tick, NULL);
   return (uint32_t)(end - t);
 }
+#endif
 
 // A stop's countdown let go: its bus gone, or its stop left behind.
 static void cd_let_go(void) {
@@ -2938,6 +2959,7 @@ static void tap_handler(AccelAxisType axis, int32_t direction) {
   // may have walked to another stop.
   const time_t now = face_now();
   if (s_cd_shown && cd_step(now)) {
+    s_cd_picked = true;
     cd_keep();
     if (s_sv.pending || now - s_cd_got < CD_ASK_AGAIN) {
       s_sv.lit = true;
@@ -3045,7 +3067,6 @@ static void take_transit(DictionaryIterator *iter) {
   take_minutes(iter, MESSAGE_KEY_TR_G, s_tr.g, TR_MAX);
   take_minutes(iter, MESSAGE_KEY_TR_B, s_tr.b, TR_MAX);
   take_minutes(iter, MESSAGE_KEY_TR_H, s_tr.h, H_MAX);
-#ifdef HAS_YARD
   Tuple *tl = dict_find(iter, MESSAGE_KEY_TR_L), *tli = dict_find(iter, MESSAGE_KEY_TR_LI);
   memset(s_tr.who, 0, sizeof(s_tr.who));
   if (tl) {
@@ -3055,7 +3076,6 @@ static void take_transit(DictionaryIterator *iter) {
     if (e) strncpy(s_tr.who[1], e + 1, sizeof(s_tr.who[1]) - 1);
   }
   for (int i = 0; i < H_MAX; i++) s_tr.which[i] = tl && tli && tli->length >= H_MAX ? tli->value->data[i] : 9;
-#endif
   s_tr.at = ta ? (time_t)ta->value->int32 : time(NULL);
   transit_save();
 }
@@ -3115,10 +3135,14 @@ static void inbox_received(DictionaryIterator *iter, void *ctx) {
     // empty one ends the last, unless the phone says to keep it. A quiet one
     // (the watch's own re-check near the end) only while its countdown is up.
     // From the same stop, the row the wearer stepped to stays the one shown.
+    // One they didn't choose gives way to the soonest: live times bring back
+    // a late bus the timetable had as gone. The watch's own re-check keeps to
+    // its bus, and once that has gone doesn't move on to the one after.
     if (!s_sv.wave && !keep && (!quiet || s_cd.n)) {
       Tuple *tl = dict_find(iter, MESSAGE_KEY_SV_LIST), *tv = dict_find(iter, MESSAGE_KEY_SV_LIVE), *tx = dict_find(iter, MESSAGE_KEY_SV_SHUT);
       static CdRow was;
       const bool same = s_cd.n && !strcmp(s_cd.stop, s_sv.stop);
+      const bool held = same && (quiet || s_cd_picked);
       if (same) { was = s_cd.d[s_cd.cur]; char *c = find(was.routes, ','); if (c) *c = 0; }
       strncpy(s_cd.stop, s_sv.stop, sizeof(s_cd.stop) - 1); s_cd.stop[sizeof(s_cd.stop) - 1] = 0;
       s_cd.dist = td ? (int16_t)td->value->int32 : 0;
@@ -3127,8 +3151,14 @@ static void inbox_received(DictionaryIterator *iter, void *ctx) {
       strncpy(s_cd.alt, tx ? tx->value->cstring : "", sizeof(s_cd.alt) - 1); s_cd.alt[sizeof(s_cd.alt) - 1] = 0;
       take_list(tl ? tl->value->cstring : "");
       s_cd.cur = 0;
-      for (int i = 0; same && i < s_cd.n; i++)
-        if (!strcmp(s_cd.d[i].to, was.to) && !strncmp(s_cd.d[i].routes, was.routes, strlen(was.routes))) { s_cd.cur = (uint8_t)i; break; }
+      s_cd_picked = held && s_cd_picked;
+      if (held) {
+        int i = 0;
+        while (i < s_cd.n && (strcmp(s_cd.d[i].to, was.to) || strncmp(s_cd.d[i].routes, was.routes, strlen(was.routes)))) i++;
+        if (i < s_cd.n) s_cd.cur = (uint8_t)i;
+        if (quiet && (i == s_cd.n || s_cd.d[i].at - was.at > 10 * 60)) s_cd.n = 0;   // gone
+      }
+      if (!held) while (s_cd.cur + 1 < s_cd.n && !cd_ahead(s_cd.cur, face_now())) s_cd.cur++;   // just gone as the answer came
       s_cd_got = time(NULL);
       if (s_cd.n) cd_keep(); else persist_delete(STOPCD_KEY);
     }
@@ -3264,11 +3294,19 @@ static void init(void) {
   s_f_count = font(RES_COUNT);
   s_f_mod = font(RES_MOD);
   s_f_label = font(RES_LABEL);
+#ifdef PBL_PLATFORM_APLITE
+  s_f_date = s_f_label;   // a pixel smaller: each font costs the Classic 60 B of its heap
+#else
   s_f_date = font(RES_DATE);
+#endif
 #ifdef HAS_WAVE
   s_f_board = font(RES_BOARD);   // the hub's clock times
 #endif
+#ifdef PBL_PLATFORM_APLITE
+  s_f_cap = s_f_label;
+#else
   s_f_cap = font(RES_CAP);
+#endif
 #ifdef LARGE
   s_f_to = s_f_badge = s_f_date;
 #else
@@ -3278,7 +3316,11 @@ static void init(void) {
   s_m_cap = barlow_metrics(measure("B", s_f_cap).h);
   s_f_bigdate = font(RES_BIGDATE);
   // The countdown a size down: under a timeline peek, and for a clock time.
+#ifdef PBL_PLATFORM_APLITE
+  s_f_count_s = s_f_bigdate;
+#else
   s_f_count_s = font(RES_COUNT_S);
+#endif
 #ifdef PBL_PLATFORM_APLITE
   // The Classic has no timeline peek, so the peek's smaller time is never
   // drawn; each custom font costs 60 B of its heap.
@@ -3297,12 +3339,17 @@ static void init(void) {
   retune_tick();
 
   app_message_register_inbox_received(inbox_received);
+#ifdef PBL_PLATFORM_APLITE
+  app_message_open(400, 32);   // three rows at most
+#else
   app_message_open(512, 64);
+#endif
   accel_tap_service_subscribe(tap_handler);
   battery_state_service_subscribe(battery_changed);
 }
 
 static void deinit(void) {
+#ifndef PBL_PLATFORM_APLITE   // the system frees them as the face closes; the Classic has no room to say so
   fonts_unload_custom_font(s_f_time);
   fonts_unload_custom_font(s_f_count);
   fonts_unload_custom_font(s_f_mod);
@@ -3317,7 +3364,6 @@ static void deinit(void) {
 #endif
   fonts_unload_custom_font(s_f_bigdate);
   fonts_unload_custom_font(s_f_count_s);
-#ifndef PBL_PLATFORM_APLITE
   fonts_unload_custom_font(s_f_time_p);
 #endif
   tick_timer_service_unsubscribe();

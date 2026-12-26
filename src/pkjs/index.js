@@ -846,7 +846,7 @@ function sendAnswer(msg) {
 // the stops the fix's accuracy adds: the countdown is for the stop you're
 // at, not one across the park with a sooner bus. The watch counts to the
 // first and a flick steps to the next.
-var CD_MAX = 5, FLAG_TIMETABLE = 1, FLAG_LAST = 2, NOTE_SOON = 30 * 60;
+var CD_MAX = 5, CD_CLASSIC = 3, FLAG_TIMETABLE = 1, FLAG_LAST = 2, NOTE_SOON = 30 * 60;
 // Where the countdown's stop is, for a look to end it once the wearer has
 // gone, and until when; null with none running. Kept across this script's
 // restarts, as the watch keeps the countdown.
@@ -867,6 +867,7 @@ function cdRange() { return Number(settings().CD_RANGE) || CD_RANGE_DEFAULT; }
 // goes by the timetable alone, and says so.
 function departures(deps, colour, today, timetable) {
   var rows = [], seen = {}, lastTo = {}, now = Date.now() / 1000;
+  var watch = Pebble.getActiveWatchInfo && Pebble.getActiveWatchInfo(), most = watch && watch.platform === 'aplite' ? CD_CLASSIC : CD_MAX;
   deps.forEach(function (d) { if (d.near) lastTo[d.to] = Math.max(lastTo[d.to] || 0, d.at); });
   deps.filter(function (d) { return d.near; }).concat(deps.filter(function (d) { return !d.near; })).forEach(function (d) {
     var route = /^\d+ [AP]M$/.test(d.route) ? routeStem(d.route) : d.route.replace(/[|:,]/g, '').slice(0, 7), key = route + '|' + d.to;
@@ -874,7 +875,7 @@ function departures(deps, colour, today, timetable) {
     seen[key] = true;
     var with_ = rows.filter(function (r) { return r.at === d.at && r.to === d.to && r.near === d.near && r.routes.length < 3 && r.len + route.length < 11; })[0];
     if (with_) { with_.len += route.length + 1; with_.live = with_.live && d.live; with_.routes.push(route + ':' + (colour(d.route) & 0xFFFFFF)); return; }
-    if (rows.length === CD_MAX) return;
+    if (rows.length === most) return;
     rows.push({ at: d.at, to: d.to, near: d.near, live: d.live, len: route.length, routes: [route + ':' + (colour(d.route) & 0xFFFFFF)] });
   });
   return rows.map(function (r) {

@@ -49,7 +49,13 @@ function run(o, done) {
   setTimeout(function () {
     sent.length = 0;
     handlers.appmessage({ payload: { FLICK: 1 } });
-    setTimeout(function () { done(sent); }, 250);
+    setTimeout(function () {
+      if (!o.walk) return done(sent);
+      // Then so many metres north, and the watch asks for a look.
+      now += 5 * 60000; o.lat += o.walk / 111320; sent.length = 0;
+      handlers.appmessage({ payload: { LOOK: 1 } });
+      setTimeout(function () { done(sent); }, 250);
+    }, 250);
   }, 400);
 }
 function stop(id) { var f = JSON.parse(fs.readFileSync(root + '/site/data/v2/cvtd/stops.json')).stops.filter(function (s) { return s[0] === id; })[0]; return { lat: f[1], lon: f[2] }; }
@@ -68,10 +74,10 @@ if (require.main === module) {
   (function next() {
     var t = list[i++];
     if (!t) { console.log(failed ? failed + ' FAILED' : 'all ' + list.length + ' good'); process.exit(failed ? 1 : 0); }
-    var p = t.id ? stop(t.id) : t, o = { lat: p.lat, lon: p.lon, at: t.at, live: t.live };
+    var p = t.id ? stop(t.id) : t, o = { lat: p.lat, lon: p.lon, at: t.at, live: t.live, walk: t.walk };
     if (t.alert) o.alert = alertFor(t.alert.stops, t.alert.text, new RealDate(t.at).getTime() / 1000 - 86400, new RealDate(t.at).getTime() / 1000 + 86400);
     run(o, function (sent) {
-      var got = t.hub ? JSON.stringify(sent.map(function (m) { return [m.TR_STATE, m.TR_L, m.TR_LI]; })) : said(sent);
+      var got = t.walk ? (sent.some(function (m) { return m.CD_END; }) ? 'gone' : 'still there') : t.hub ? JSON.stringify(sent.map(function (m) { return [m.TR_STATE, m.TR_L, m.TR_LI]; })) : said(sent);
       var bad = (t.has || []).filter(function (x) { return got.indexOf(x) < 0; }).concat((t.not || []).filter(function (x) { return got.indexOf(x) >= 0; }));
       if (bad.length) failed++;
       console.log((bad.length ? 'FAIL ' : 'ok   ') + t.what + '\n       ' + got + (bad.length ? '\n       wrong: ' + bad.join(' / ') : ''));

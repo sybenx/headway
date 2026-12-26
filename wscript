@@ -3,6 +3,7 @@
 #
 # Feel free to customize this to your needs.
 #
+import json
 import os.path
 
 top = '.'
@@ -23,7 +24,21 @@ def configure(ctx):
     ctx.load('pebble_sdk')
 
 
+def message_keys(ctx):
+    """The message keys as constants, numbered as the SDK numbers them: from
+    10000 in package.json's order. Its own are variables, four bytes each of
+    every watch's memory whether used or not."""
+    keys = json.loads(ctx.path.find_node('package.json').read())['pebble']['messageKeys']
+    assert isinstance(keys, list) and not any('[' in k for k in keys)
+    text = '#pragma once\n' + ''.join('#define MESSAGE_KEY_%s %d\n' % (k, 10000 + i) for i, k in enumerate(keys))
+    path = os.path.join(ctx.path.abspath(), 'src', 'c', 'keys.auto.h')
+    if not os.path.exists(path) or open(path).read() != text:
+        with open(path, 'w') as f:
+            f.write(text)
+
+
 def build(ctx):
+    message_keys(ctx)
     ctx.load('pebble_sdk')
 
     build_worker = os.path.exists('worker_src')

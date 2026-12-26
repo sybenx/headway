@@ -119,5 +119,23 @@
   "has": [
    ">"
   ]
+ },
+ {
+  "what": "walked away: the countdown ends",
+  "id": "7569968",
+  "at": "2026-12-28T17:09:00",
+  "walk": 400,
+  "has": [
+   "gone"
+  ]
+ },
+ {
+  "what": "pacing at the stop: it stays",
+  "id": "7569968",
+  "at": "2026-12-28T17:09:00",
+  "walk": 100,
+  "has": [
+   "still there"
+  ]
  }
 ]
