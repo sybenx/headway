@@ -1,0 +1,123 @@
+[
+ {
+  "what": "two routes on one minute share a line",
+  "id": "7569968",
+  "at": "2026-12-28T17:09:00",
+  "has": [
+   "2,5>TRANSIT CENTER"
+  ],
+  "not": [
+   "LAST"
+  ]
+ },
+ {
+  "what": "the last bus of the night says so",
+  "id": "7569968",
+  "at": "2026-12-28T20:09:00",
+  "has": [
+   "20:21 2,5>TRANSIT CENTER",
+   "LAST"
+  ]
+ },
+ {
+  "what": "after the last bus, tomorrow's first",
+  "id": "7569968",
+  "at": "2026-12-28T20:40:00",
+  "has": [
+   "2 6:21"
+  ],
+  "not": [
+   "LAST"
+  ]
+ },
+ {
+  "what": "both ways, one route",
+  "id": "7606977",
+  "at": "2026-12-28T17:55:00",
+  "has": [
+   "18:03 16>LOGAN",
+   "18:08 16>PRESTON"
+  ]
+ },
+ {
+  "what": "no service at the weekend: Monday",
+  "id": "7543162",
+  "at": "2026-12-26T12:00:00",
+  "has": [
+   "1 6:00 16>LOGAN"
+  ]
+ },
+ {
+  "what": "no live word: by the timetable",
+  "id": "7606922",
+  "at": "2026-12-28T17:05:00",
+  "has": [
+   "17:14 G>TRANSIT CENTER TIMETABLE"
+  ]
+ },
+ {
+  "what": "closed stop, next open one",
+  "id": "7543019",
+  "at": "2026-12-28T17:00:00",
+  "alert": {
+   "stops": [
+    "7543019"
+   ],
+   "text": "Due to some roadwork, the stop at 590 E Canyon Road is temporarily closed again."
+  },
+  "has": [
+   "CAMBRIDGE APTS SHUT 771 E CANYON RD"
+  ]
+ },
+ {
+  "what": "closed stop, next one closed too",
+  "id": "7543019",
+  "at": "2026-12-28T17:00:00",
+  "alert": {
+   "stops": [
+    "7543019",
+    "7543020"
+   ],
+   "text": "Due to some roadwork, the stop at 590 E Canyon Road is temporarily closed again."
+  },
+  "has": [
+   "SHUT 275 N CROCKET AVE"
+  ]
+ },
+ {
+  "what": "a detour alert is not a closed stop",
+  "id": "7543019",
+  "at": "2026-12-28T17:00:00",
+  "alert": {
+   "stops": [
+    "7543019"
+   ],
+   "text": "Hyclone Drive will be serviced once an hour, toward Nibley. Main St is closed."
+  },
+  "not": [
+   "SHUT"
+  ],
+  "has": [
+   "3>CANYON RD"
+  ]
+ },
+ {
+  "what": "Transit Center, half past",
+  "lat": 41.7406,
+  "lon": -111.8309,
+  "hub": 1,
+  "at": "2026-12-28T17:17:00",
+  "has": [
+   "ROUTES 1-15"
+  ]
+ },
+ {
+  "what": "UTA station",
+  "lat": 40.7605,
+  "lon": -111.891,
+  "at": "2026-12-28T17:00:00",
+  "has": [
+   ">"
+  ]
+ }
+]

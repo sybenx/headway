@@ -106,6 +106,10 @@ typedef struct {
   uint16_t km;             // outside every system: how far to the nearest, 0 unknown
   time_t at;
   uint16_t h[H_MAX];
+#ifndef PBL_PLATFORM_APLITE
+  char who[2][21];         // who leaves on them: ROUTES 1-15; two such lines,
+  uint8_t which[H_MAX];    // and the one each minute of h takes, past 1 for none
+#endif
 } Transit;
 
 // A flick's answer: the hub's lines, or the stop's list the countdown below
@@ -121,7 +125,6 @@ typedef struct {
 #define HAS_YARD 1   // the yard's count in the countdown's place
 #define HAS_RAIN 1   // RAIN IN 15 MIN beside the modules
 #endif
-#define HAS_STOPCD 1 // the countdown at any stop, after a flick there
 static struct {
   bool valid, pending, lit;   // lit: a flick was heard; the seconds show until the answer's time is up
   bool wave;                  // the hub's answer: lines by departure time
@@ -164,57 +167,73 @@ static int yard_out(void) {
 #define YARD_ON() false
 #endif
 
-// ---- the countdown at any stop. A flick's answer is the stop and its next
-// departures, soonest first, the nearest stop's before any the fix's
-// accuracy adds. The face counts down to the first not yet gone, the route's
-// badge over the block and the stop's name beside the modules.
-// A flick is a glance: the countdown for as long as its answer is lit, the
-// edge a hairline draining with it, then the plain face again. A double flick
-// pins it: the rail down the edge, capped, and it stays, moving on to the next
-// bus as each goes, until the list runs out, the phone's half-hourly look
-// finds the wearer gone from the stop, or a flick lets it go. A flick while a
-// glance is up steps to the stop's next route. Pinned, it's kept, so a trip to
-// the watch's menus doesn't lose it. (A plain flick kept the countdown for
-// hours, its stop long behind the wearer, the face never itself again.)
-#define CD_MAX 7
+// ---- the countdown at any stop. A flick's answer is the stop and a row for
+// each place its buses go next, soonest first, the nearest stop's before any
+// the fix's accuracy adds. The face counts down to the first: where it's
+// going, its route's badge and the big minutes, the stop's name above. It
+// stays until that bus has gone or the phone finds the wearer has left; a
+// flick while it's up steps to the next place. A route that goes both ways
+// from here shows both, a row each: which 16 it is, is the whole question.
+// Only a bus within the hour is counted to. One later, or tomorrow's, or a
+// closed stop, is an answer to read: it goes with the flick's light.
+// (Until 1.35 a flick's countdown went in seconds unless a double flick
+// pinned it.)
+#ifdef PBL_PLATFORM_APLITE
+#define CD_MAX 3   // the Classic's 24 KB
+#else
+#define CD_MAX 5
+#endif
 #define CD_CLOCK_MIN 60   // past this many minutes the block reads the clock time
 #define STOPCD_KEY 5
-typedef struct { int32_t at; uint32_t col; char route[8]; char head[10]; bool live; } CdDep;
+#define ROW_TIMETABLE 1   // the system has live times and this has none
+#define ROW_LAST 2        // the day's last to there
+typedef struct { int32_t at; uint8_t col[3], flags; char routes[12], to[18]; } CdRow;   // routes: 2,5
 static struct {
-  uint8_t n;
+  uint8_t n, cur;      // cur: the row chosen
   bool live_sys;       // the system has live times: the phone is asked again near the end
-  bool pinned;         // a double flick's: it stays; else a glance, gone with its answer
+  bool shut;           // the stop is closed: alt the next open one, dist to it
   int16_t dist;        // metres to the stop, 0 at it
-  char stop[24];
-  char pick[8];        // a route stepped to by a second flick, or none
-  CdDep d[CD_MAX];
-} s_cd;
-static bool s_cd_shown;   // the face is counting to one this frame
-static bool s_glance;     // and not pinned: a flick's look, gone with its answer
-static int8_t s_cd_cur;   // which
-// The departure the face counts to: the first not yet gone, a minute's grace
-// after its time; or, stepped to a route, that route's first. -1 for none.
-static int cd_current(time_t now) {
-  int first = -1;
-  for (int i = 0; i < s_cd.n; i++) if (now < s_cd.d[i].at + 60) { first = i; break; }
-  if (first < 0 || !s_cd.pick[0]) return first;
-  for (int i = first; i < s_cd.n; i++)
-    if (now < s_cd.d[i].at + 60 && !strcmp(s_cd.d[i].route, s_cd.pick)) return i;
-  return first;
+  char stop[24], alt[24];
+  CdRow d[CD_MAX];
+} s_cd;                // all of it kept: no more than persistent storage's 256 bytes
+_Static_assert(sizeof(s_cd) <= PERSIST_DATA_MAX_LENGTH, "the countdown must fit one stored value");
+static bool s_cd_shown;   // the face is a stop's this frame
+static bool s_glance;     // with nothing counting down in it: gone with the flick's light
+static int8_t s_cd_cur;   // the row counted to
+static int8_t s_cd_two;   // the same route's other way, under it, or -1
+static time_t s_cd_got;   // when the phone last answered
+
+static bool cd_ahead(int i, time_t now) { return i < s_cd.n && now < s_cd.d[i].at + 60; }   // a minute's grace after its time
+static bool cd_counts(int i, time_t now) { return cd_ahead(i, now) && s_cd.d[i].at - now <= CD_CLOCK_MIN * 60; }
+// The row the other way on the same route, both within the hour; -1 for none.
+static int cd_other(int i, time_t now) {
+  if (!cd_counts(i, now)) return -1;
+  for (int j = 0; j < s_cd.n; j++)
+    if (j != i && cd_counts(j, now) && !strcmp(s_cd.d[j].routes, s_cd.d[i].routes)) return j;
+  return -1;
 }
-// Step to the next route on the list after the one counting, round to the
-// first: each route once, by its first departure still to come. False with
-// nowhere to step.
+// The row the face counts to, the sooner where it shows two; -1 with none.
+// When one way's bus has gone the other's stays.
+static int cd_current(time_t now) {
+  if (!s_cd.n) return -1;
+  if (!cd_ahead(s_cd.cur, now)) {
+    int j = 0;
+    while (j < s_cd.n && !(cd_counts(j, now) && !strcmp(s_cd.d[j].routes, s_cd.d[s_cd.cur].routes))) j++;
+    if (j == s_cd.n) return -1;
+    s_cd.cur = (uint8_t)j;
+  }
+  if (!s_sv.lit && !cd_counts(s_cd.cur, now)) return -1;
+  const int two = cd_other(s_cd.cur, now);
+  return two >= 0 && s_cd.d[two].at < s_cd.d[s_cd.cur].at ? two : s_cd.cur;
+}
+// Step to the next row not on the face, round to the first. False with nowhere to step.
 static bool cd_step(time_t now) {
-  const int cur = cd_current(now);
-  if (cur < 0) return false;
-  for (int k = 1; k <= s_cd.n; k++) {
-    const int i = (cur + k) % s_cd.n;
-    if (now >= s_cd.d[i].at + 60 || !strcmp(s_cd.d[i].route, s_cd.d[cur].route)) continue;
-    bool first = true;
-    for (int j = 0; j < i; j++) if (now < s_cd.d[j].at + 60 && !strcmp(s_cd.d[j].route, s_cd.d[i].route)) first = false;
-    if (!first) continue;
-    strcpy(s_cd.pick, s_cd.d[i].route);
+  if (cd_current(now) < 0) return false;
+  const int two = cd_other(s_cd.cur, now);
+  for (int k = 1; k < s_cd.n; k++) {
+    const int i = (s_cd.cur + k) % s_cd.n;
+    if (i == two || !cd_ahead(i, now)) continue;
+    s_cd.cur = (uint8_t)i;
     return true;
   }
   return false;
@@ -449,12 +468,14 @@ static int transit_next(const uint16_t *list, int n, int now_min) {
   #define RES_BIGDATE RESOURCE_ID_FONT_DATE_18
   #define RES_COUNT_S RESOURCE_ID_FONT_COUNT_30
   #define RES_TIME_P  RESOURCE_ID_FONT_TIME_38
+  #define RES_GOING   RESOURCE_ID_FONT_GOING_13
 #endif
 
 static GFont s_f_time, s_f_count, s_f_mod, s_f_label, s_f_date, s_f_cap, s_f_bigdate;
 #ifdef HAS_WAVE
 static GFont s_f_board;   // the hub's clock times, in the wider cut
 #endif
+static GFont s_f_to, s_f_badge;   // where a bus is going, and its route
 static GFont s_f_count_s;   // the countdown a size down, under a timeline peek
 static GFont s_f_time_p;                // the time under a timeline peek
 static Window *s_window;
@@ -527,6 +548,18 @@ static int glyph_at(const char *p, char *out) {
 }
 
 static char s_glyph[5];
+// strchr and strrchr, in a tenth of newlib's bytes.
+static char *find_last(const char *s, char c) __attribute__((noinline));
+static char *find_last(const char *s, char c) {
+  const char *at = NULL;
+  for (; *s; s++) if (*s == c) at = s;
+  return (char *)at;
+}
+static char *find(const char *s, char c) __attribute__((noinline));
+static char *find(const char *s, char c) {
+  for (; *s; s++) if (*s == c) return (char *)s;
+  return NULL;
+}
 static int run_w(const char *t, GFont f, bool tabular, int track) {
   const int cell = tabular ? measure("0", f).w : 0;
   int w = 0;
@@ -577,11 +610,11 @@ void draw_run(const char *t, GFont f, int lx, int y, bool tabular, int track) {
 // into its box. Composed circles and rounded rects cannot hold a recognisable
 // shape at ten pixels; placing the pixels by hand can, and a pattern still
 // scales up for emery and inverts with the theme.
-static void draw_bits(GContext *ctx, GRect r, const char *const *rows,
-                      int rw, int rh, char mark) {
+static void draw_bits(GContext *ctx, GRect r, const uint16_t *rows,
+                      int rw, int rh) {
   for (int y = 0; y < rh; y++) {
     for (int x = 0; x < rw; x++) {
-      if (rows[y][x] != mark) continue;
+      if (!(rows[y] >> (rw - 1 - x) & 1)) continue;
       // Rounded, not floored: rounding keeps the stretched columns
       // symmetric, so a symmetric glyph stays symmetric at emery's size.
       const int16_t x0 = r.origin.x + (2 * x * r.size.w + rw) / (2 * rw);
@@ -598,21 +631,21 @@ static void draw_bits(GContext *ctx, GRect r, const char *const *rows,
 // below it, and the two sit at different heights. The break between ball
 // and heel is what makes a print a foot rather than a drop, and the stagger
 // is what makes two of them a walk.
-static const char *const FOOTPRINTS[10] = {
-  "..###.....",
-  ".####.....",
-  ".####.###.",
-  ".####.####",
-  "..##..####",
-  "......####",
-  ".###...##.",
-  ".###......",
-  "......###.",
-  "......###.",
+static const uint16_t FOOTPRINTS[10] = {
+  0x0E0,  // ..###.....
+  0x1E0,  // .####.....
+  0x1EE,  // .####.###.
+  0x1EF,  // .####.####
+  0x0CF,  // ..##..####
+  0x00F,  // ......####
+  0x1C6,  // .###...##.
+  0x1C0,  // .###......
+  0x00E,  // ......###.
+  0x00E,  // ......###.
 };
 
 static void icon_steps(GContext *ctx, GRect r) {
-  draw_bits(ctx, r, FOOTPRINTS, 10, 10, '#');
+  draw_bits(ctx, r, FOOTPRINTS, 10, 10);
 }
 
 static void icon_battery(GContext *ctx, GRect r, int pct, GColor tint) {
@@ -632,34 +665,34 @@ static void icon_battery(GContext *ctx, GRect r, int pct, GColor tint) {
 
 // A lightning bolt, set beside the battery while it charges; the battery
 // itself keeps its fill and the number stays.
-static const char *const BOLT[10] = {
-  "...##",
-  "..##.",
-  "..##.",
-  ".##..",
-  "#####",
-  "..##.",
-  ".##..",
-  ".##..",
-  "##...",
-  "#....",
+static const uint16_t BOLT[10] = {
+  0x003,  // ...##
+  0x006,  // ..##.
+  0x006,  // ..##.
+  0x00C,  // .##..
+  0x01F,  // #####
+  0x006,  // ..##.
+  0x00C,  // .##..
+  0x00C,  // .##..
+  0x018,  // ##...
+  0x010,  // #....
 };
 
-static const char *const HEART[10] = {
-  "..........",
-  ".##....##.",
-  "####..####",
-  "##########",
-  "##########",
-  ".########.",
-  "..######..",
-  "...####...",
-  "....##....",
-  "..........",
+static const uint16_t HEART[10] = {
+  0x000,  // ..........
+  0x186,  // .##....##.
+  0x3CF,  // ####..####
+  0x3FF,  // ##########
+  0x3FF,  // ##########
+  0x1FE,  // .########.
+  0x0FC,  // ..######..
+  0x078,  // ...####...
+  0x030,  // ....##....
+  0x000,  // ..........
 };
 
 static void icon_heart(GContext *ctx, GRect r) {
-  draw_bits(ctx, r, HEART, 10, 10, '#');
+  draw_bits(ctx, r, HEART, 10, 10);
 }
 
 #define WX_SUN    0
@@ -1039,13 +1072,11 @@ static Schedule schedule_for(int hour, int minute, int second) {
 }
 
 // The same, counted to one departure at epoch `at` rather than the headway.
-#ifdef HAS_STOPCD
 static Schedule schedule_until(const struct tm *t, time_t now, time_t at) {
   const time_t midnight = now - (t->tm_hour * 3600 + t->tm_min * 60 + t->tm_sec);
   const int at_min = (int)((at - midnight) / 60), now_min = t->tm_hour * 60 + t->tm_min;
   return schedule_in(at_min > now_min ? at_min - now_min : 0, at_min, t->tm_sec, s_set.headway);
 }
-#endif
 
 // What the countdown counts to now. At the hub, the timetable's next pulse
 // as the phone said it, the rail draining from the one before; a stop's
@@ -1172,8 +1203,6 @@ static void draw_rail(GContext *ctx, const Schedule *sch, int16_t h) {
   draw_arc(ctx, s_dim, 0, ARC_W, ARC_DEG(45) - ARC_DEG(1) / 2, ARC_DEG(45) + ARC_DEG(1) / 2);
   draw_arc(ctx, s_ink, 0, ARC_W, ARC_DEG(90) - ARC_DEG(1) / 2, ARC_DEG(90) + ARC_DEG(1) / 2);
   draw_arc(ctx, s_dim, 0, ARC_W, ARC_DEG(135) - ARC_DEG(1) / 2, ARC_DEG(135) + ARC_DEG(1) / 2);
-  // A stop's countdown pinned: the rail capped, a pin's head at its top.
-  if (AT_STOP()) draw_arc(ctx, s_ink, 0, ARC_W + ARC_LINE, 0, ARC_DEG(5));
 }
 #else
 static void draw_rail(GContext *ctx, const Schedule *sch, int16_t h) {
@@ -1197,8 +1226,6 @@ static void draw_rail(GContext *ctx, const Schedule *sch, int16_t h) {
   graphics_context_set_fill_color(ctx, s_ink);
   graphics_fill_rect(ctx, GRect(x0, h / 2, rail_w, sc(RAIL_BORDER)), 0, GCornerNone);
   draw_soft_tick(ctx, x0, x1, (h * 3) / 4);
-  // A stop's countdown pinned (a glance has the hairline, not the rail): the rail capped, a pin's head at its top.
-  if (AT_STOP()) graphics_fill_rect(ctx, GRect(rx < bx ? rx : bx, 0, rail_w + border, sc(6)), 0, GCornerNone);
 }
 
 #endif
@@ -1378,7 +1405,7 @@ static void module_draw_icon(GContext *ctx, const Module *m, GRect box) {
         icon_battery(ctx, GRect(box.origin.x, box.origin.y, bw, box.size.h), m->extra, tint);
         graphics_context_set_fill_color(ctx, s_set.mod_icons == MOD_ICONS_COLOUR
             ? PBL_IF_COLOR_ELSE(gcolor_equal(s_ground, GColorWhite) ? GColorFromHEX(0xFF5500) : GColorFromHEX(0xFFFF00), s_dim) : s_dim);
-        draw_bits(ctx, GRect(box.origin.x + bw + sc(2), box.origin.y, lw, box.size.h), BOLT, 5, 10, '#');
+        draw_bits(ctx, GRect(box.origin.x + bw + sc(2), box.origin.y, lw, box.size.h), BOLT, 5, 10);
       } else {
         icon_battery(ctx, box, m->extra, tint);
       }
@@ -1580,25 +1607,102 @@ typedef struct { int start, end, top, bot; } Frame;   // the content box, in log
 // own: the time's, the band's, and the foot's for the countdown and the date.
 // Set by face_update, clear of the arc where there is one.
 static Frame s_fr_band, s_fr_foot;
-#define TAB_END s_fr_band.end   // a stop's tab hangs with its name, out past the block
+// Where a line at y, h tall, ends at the outer edge: just inside the arc.
+static int row_end(const Frame *fr, int y, int h) {
+  (void)fr;
+  const int d = y + h / 2 - s_w / 2, q = 112 * 112 - d * d;
+  int r = 0;
+  while ((r + 1) * (r + 1) <= q) r++;
+  const int x = s_w / 2 + r - 6;
+  return x < 231 ? x : 231;
+}
 #else
-#define TAB_END fr->end
+#define row_end(fr, y, h) ((fr)->end)
 #endif
 
+// ---- the lines over the countdown, at a stop and at the hub. Text right to
+// the outer edge, a badge for each route; laid out into storage, painted from
+// it, so little sits beneath the text renderer.
+#ifdef LARGE
+#define BADGE_H 19
+#define TO_GAP 2        // a badge row to the block below it
+#define LINE_GAP 8      // between the lines of small text
+#else
+#define BADGE_H 14
+#define TO_GAP 1
+#define LINE_GAP 6
+#endif
+#define LN_MAX 8
+#define BD_MAX 6
+static struct {
+  int n, nb;
+  struct { const char *t; GFont f; int16_t x, y; bool dim; } l[LN_MAX];   // x, y on the screen
+  struct { char t[8]; int16_t x, y, w, gx, gy; uint8_t col; } b[BD_MAX];
+  char to[2][24], num[2][8], name[24], note[12], alt[28], day[10], clock[10];
+} s_ln;
+static int cap_of(GFont f) { return barlow_metrics(measure("8", f).h).cap; }
+// A line of text ending at the logical x end, its capitals' top at y.
+static int line_put(const char *t, GFont f, int end, int y, bool dim) __attribute__((noinline));
+static int line_put(const char *t, GFont f, int end, int y, bool dim) {
+  const int w = run_w(t, f, false, 0);
+  if (s_ln.n < LN_MAX && t[0]) {
+    s_ln.l[s_ln.n].t = t; s_ln.l[s_ln.n].f = f; s_ln.l[s_ln.n].dim = dim;
+    s_ln.l[s_ln.n].x = mapx(end - w, w);
+    s_ln.l[s_ln.n].y = y - barlow_metrics(measure("8", f).h).bearing;
+    s_ln.n++;
+  }
+  return end - w;
+}
+// A route's badge ending at end; returns where it starts.
+static int badge_put(const char *t, int len, uint8_t col, int end, int y) __attribute__((noinline));
+static int badge_put(const char *t, int len, uint8_t col, int end, int y) {
+  if (s_ln.nb >= BD_MAX) return end;
+  const int k = s_ln.nb++;
+  if (len > (int)sizeof(s_ln.b[k].t) - 1) len = sizeof(s_ln.b[k].t) - 1;
+  memcpy(s_ln.b[k].t, t, len); s_ln.b[k].t[len] = 0;
+  const Metrics m = barlow_metrics(measure("8", s_f_badge).h);
+  const int gw = run_w(s_ln.b[k].t, s_f_badge, false, 0), w = gw + 6 > BADGE_H ? gw + 6 : BADGE_H;
+  s_ln.b[k].w = w; s_ln.b[k].y = y; s_ln.b[k].col = col;
+  s_ln.b[k].x = mapx(end - w, w);
+  s_ln.b[k].gx = s_ln.b[k].x + (w - gw + 1) / 2;
+  s_ln.b[k].gy = y + (BADGE_H - m.cap) / 2 - m.bearing;
+  return end - w;
+}
+static void paint_lines(void) __attribute__((noinline));
+static void paint_lines(void) {
+  for (int i = 0; i < s_ln.nb; i++) {
+    const GColor fill = PBL_IF_COLOR_ELSE((GColor){ .argb = s_ln.b[i].col }, s_ink);
+    graphics_context_set_fill_color(s_ctx, fill);
+    graphics_fill_rect(s_ctx, GRect(s_ln.b[i].x, s_ln.b[i].y, s_ln.b[i].w, BADGE_H), 0, GCornerNone);
+    graphics_context_set_text_color(s_ctx, on_fill(fill));
+    draw_run_s(s_ln.b[i].t, s_f_badge, s_ln.b[i].gx, s_ln.b[i].gy, false, 0);
+  }
+  for (int i = 0; i < s_ln.n; i++) {
+    graphics_context_set_text_color(s_ctx, s_ln.l[i].dim ? s_dim : s_ink);
+    draw_run_s(s_ln.l[i].t, s_ln.l[i].f, s_ln.l[i].x, s_ln.l[i].y, false, 0);
+  }
+}
+// Cut to the room a word at a time from the end, never within a word unless
+// it's the only one.
+static void fit(char *s, GFont f, int room) __attribute__((noinline));
+static void fit(char *s, GFont f, int room) {
+  while (s[0] && run_w(s, f, false, 0) > room) {
+    char *e = find_last(s, ' ');
+    if (!e) e = s + strlen(s) - 1;
+    *e = 0;
+    while (e > s && (e[-1] == ' ' || e[-1] == '&' || e[-1] == ',' || e[-1] == '-')) *--e = 0;
+  }
+}
+
 // ---- the second countdown: routes that leave the hub together on their own
-// timetable. It sits at the outer end of the band the modules share, in the
-// module grammar: two colour chips on the caption line, the minutes and a
-// small MIN beneath. The chips are the most time-critical thing in the row,
-// so they take the end furthest from the cuff.
+// timetable, at the outer end of the band the modules share.
 #define CHIP 10
 static struct {
   bool show; int w, gap;
-  char min[6], at[8]; const char *unit; int later;   // later: 0 both, 1 G leaves later, 2 B leaves later
-  int cx, cy, sq, gx, bx, ty, vx, vy, mx, my, ax, ay;
+  char min[8], at[8];
 #ifndef PBL_PLATFORM_APLITE
-  char was[8]; int wx;   // the departure just gone, its bus maybe still at its bay
+  char was[8];   // the departure just gone, its bus maybe still at its bay
 #endif
-  bool now;
 } s_gb;
 #ifndef PBL_PLATFORM_APLITE
 static bool s_gb_nowas;   // leave the departure just gone out: it would cost a module
@@ -1611,32 +1715,30 @@ static void gb_clock(char *out, size_t n, int minute) {
   snprintf(out, n, "%d:%02d", use_24h() ? h : display_hour(h), mm);
 }
 
-static void layout_gb(int c_start, int avail_w, int band_top, int band_bot, int now_min, int now_sec) __attribute__((noinline));
-static void layout_gb(int c_start, int avail_w, int band_top, int band_bot, int now_min, int now_sec) {
+// At the outer end: the departure's clock time and the two badges, and under
+// them its minutes, in the modules' figures. val_y is the figures' top.
+static void layout_gb(int c_start, int avail_w, int val_y, int now_min, int now_sec) __attribute__((noinline));
+static void layout_gb(int c_start, int avail_w, int val_y, int now_min, int now_sec) {
   s_gb.show = false;
+  s_ln.n = s_ln.nb = 0;
   const int g = transit_next(s_tr.g, TR_MAX, now_min), b = transit_next(s_tr.b, TR_MAX, now_min);
   if (g < 0 && b < 0) return;
   const int next = g < 0 ? b : b < 0 ? g : g < b ? g : b;
-  s_gb.later = (g < 0 || g > next + 1) ? 1 : (b < 0 || b > next + 1) ? 2 : 0;
-  s_gb.now = next == 0;
-  s_gb.unit = "MIN";
-  if (s_gb.now) strcpy(s_gb.min, "NOW");
-  else if (next == 1 && s_set.final_seconds) { snprintf(s_gb.min, sizeof(s_gb.min), "%d", 60 - now_sec); s_gb.unit = "SEC"; }   // the last minute, in seconds
-  else snprintf(s_gb.min, sizeof(s_gb.min), "%d", next);
-
-  const Metrics m_val = barlow_metrics(measure("88", s_f_mod).h);
-  const Metrics m_cap = barlow_metrics(measure("BPM", s_f_cap).h);
-  const Metrics m_chip = barlow_metrics(measure("B", s_f_label).h);
-  const int label_h = m_cap.cap, lgap = sc(MOD_LABEL_GAP);
-  const int row_h = label_h + lgap + m_val.cap;
-  if (band_bot - band_top < row_h) return;
-  const int y = (band_top + band_bot) / 2 - row_h / 2 + sc(1);
-  const int sq = sc(CHIP), sqg = sc(1), chips = 2 * sq + sqg;
-  const GFont f_min = s_gb.now ? s_f_label : s_f_mod;
-  const int min_w = run_w(s_gb.min, f_min, !s_gb.now, 0);
-  // The clock time of that departure, beside the chips or in place of MIN.
-  s_gb.at[0] = 0;
-  if (!s_gb.now) gb_clock(s_gb.at, sizeof(s_gb.at), now_min + next);
+  // A minute apart they leave together; further, only the sooner is this time's.
+  const bool has_g = g >= 0 && g <= next + 1, has_b = b >= 0 && b <= next + 1;
+  if (next == 0) strcpy(s_gb.min, "NOW");
+  else if (next == 1 && s_set.final_seconds) snprintf(s_gb.min, sizeof(s_gb.min), "%d SEC", 60 - now_sec);   // the last minute, in seconds
+  else snprintf(s_gb.min, sizeof(s_gb.min), "%d MIN", next);
+  const Frame fr = { c_start, c_start + avail_w, 0, 0 };
+  (void)fr;
+  const int y = val_y - sc(4) - BADGE_H;
+  int x = row_end(&fr, y, BADGE_H);
+  const int end = x;
+  if (has_b) x = badge_put("B", 1, GColorFromHEX(0x5BB6EB).argb, x, y) - sc(2);
+  if (has_g) x = badge_put("G", 1, GColorFromHEX(0x94CB49).argb, x, y) - sc(2);
+  x -= sc(1);
+  const int ty = y + (BADGE_H - cap_of(s_f_to)) / 2;
+  if (next) { gb_clock(s_gb.at, sizeof(s_gb.at), now_min + next); x = line_put(s_gb.at, s_f_to, x, ty, true); }
   // A departure due in the last few minutes goes before it: its bus may be
   // the one still at the bay, late, and the two times tell which it is.
 #ifndef PBL_PLATFORM_APLITE
@@ -1644,108 +1746,52 @@ static void layout_gb(int c_start, int avail_w, int band_top, int band_bot, int 
   const int pg = transit_prev(s_tr.g, now_min), pb = transit_prev(s_tr.b, now_min);
   const int prev = pg < 0 ? pb : pb < 0 ? pg : pg < pb ? pg : pb;
   // Its minutes alone (:25): the next time beside it says the hour.
-  if (prev > 0 && !s_gb.now && !s_gb_nowas) snprintf(s_gb.was, sizeof(s_gb.was), ":%02d", (now_min - prev) % 60);
-  const int was_w = s_gb.was[0] ? run_w(s_gb.was, s_f_cap, false, TRACK) + sc(4) : 0;
-#else
-  const int was_w = 0;
+  if (prev > 0 && next && !s_gb_nowas) {
+    snprintf(s_gb.was, sizeof(s_gb.was), ":%02d", (now_min - prev + 1440) % 60);
+    x = line_put(s_gb.was, s_f_to, x - sc(4), ty, true);
+  }
 #endif
-  const Metrics m_at = barlow_metrics(measure("8", s_f_cap).h);
-  const int at_w = s_gb.at[0] ? was_w + run_w(s_gb.at, s_f_cap, false, TRACK) : 0;
-  const int unit_w = s_gb.now ? 0 : run_w(s_gb.unit, s_f_cap, false, TRACK);
-  const int v_w = s_gb.now ? min_w : min_w + sc(2) + unit_w;
-  const int top_w = at_w ? at_w + sc(3) + chips : chips;
-  s_gb.w = v_w > top_w ? v_w : top_w;
+  const int vx = line_put(s_gb.min, s_f_mod, row_end(&fr, val_y, 11), val_y, false);
+  if (vx < x) x = vx;
+  s_gb.w = end - x;
   s_gb.gap = sc(MOD_GAP);
-  if (s_gb.w > avail_w) return;
-  const int x = c_start + avail_w - s_gb.w;
-  s_gb.sq = sq;
-  // The caption line is one unit, the time then the chips, mirrored whole.
-  const int rx = mapx(x + s_gb.w - top_w, top_w);
-#ifndef PBL_PLATFORM_APLITE
-  s_gb.wx = rx;
-#endif
-  s_gb.ax = rx + was_w;
-  s_gb.cx = rx + (top_w - chips);
-  s_gb.cy = y + label_h - sq + (sq > label_h ? (sq - label_h) / 2 : 0);
-  s_gb.ay = s_gb.cy + (sq - m_chip.cap) / 2 + m_chip.cap - m_at.cap - m_at.bearing;
-  s_gb.gx = s_gb.cx + (sq - run_w("G", s_f_label, false, 0)) / 2;
-  s_gb.bx = s_gb.cx + sq + sqg + (sq - run_w("B", s_f_label, false, 0)) / 2;
-  s_gb.ty = s_gb.cy + (sq - m_chip.cap) / 2 - m_chip.bearing;
-  s_gb.vx = mapx(x + s_gb.w - v_w, v_w);
-  s_gb.vy = y + label_h + lgap - (s_gb.now ? m_chip.bearing + (m_chip.cap - m_val.cap) : m_val.bearing);
-  s_gb.mx = s_gb.vx + min_w + sc(2);
-  s_gb.my = y + label_h + lgap + m_val.cap - m_cap.cap - m_cap.bearing;
+  if (s_gb.w > avail_w) { s_ln.n = s_ln.nb = 0; return; }
   s_gb.show = true;
 }
-
-// The countdown's stop, beside the modules: laid out with the band, defined
-// with the countdown below.
-static struct { bool want, show; int w, gap, x, y_name, y_name2, y_dist; char name[24], name2[24], dist[10]; Metrics m; } s_se;
-static void layout_stop_el(int c_start, int avail_w, int band_top, int band_bot) __attribute__((noinline));
 
 // The band's row: the second countdown at the hub, then the modules beside
 // it. The departure just gone gives way before a module does: shown only
 // where it costs the row nothing.
+static void layout_mods(const Frame *fr, int band_top, int band_bot) __attribute__((noinline));
+static void layout_mods(const Frame *fr, int band_top, int band_bot) {
+  layout_modules(s_f_mod, s_f_cap, fr->start, fr->end - fr->start - (s_gb.show ? s_gb.w + s_gb.gap : 0), band_top, band_bot);
+}
 static void layout_band(const Frame *fr, bool at_hub, int band_top, int band_bot, const struct tm *t) __attribute__((noinline));
 static void layout_band(const Frame *fr, bool at_hub, int band_top, int band_bot, const struct tm *t) {
-  const int now_min = t->tm_hour * 60 + t->tm_min;
+  s_gb.show = false;
+  if (!at_hub) { layout_mods(fr, band_top, band_bot); return; }
+  const int now_min = t->tm_hour * 60 + t->tm_min, w = fr->end - fr->start;
+  const int val_y = band_bot - sc(3) - cap_of(s_f_mod);
+  if (val_y - sc(4) - BADGE_H < band_top - sc(2)) { s_ln.n = s_ln.nb = 0; layout_mods(fr, band_top, band_bot); return; }
 #ifndef PBL_PLATFORM_APLITE
+  s_gb_nowas = true;
+  layout_gb(fr->start, w, val_y, now_min, t->tm_sec);
+  layout_mods(fr, band_top, band_bot);
+  const int with = s_md.n;
   s_gb_nowas = false;
-#endif
-  if (at_hub) layout_gb(fr->start, fr->end - fr->start, band_top, band_bot, now_min, t->tm_sec);
-  else s_gb.show = false;
-  layout_modules(s_f_mod, s_f_cap, fr->start, fr->end - fr->start - (s_gb.show ? s_gb.w + s_gb.gap : 0), band_top, band_bot);
-  // The countdown's stop stacks at the outer end over the route's tab, in
-  // the room the modules leave; a name too long for it wraps or gives way.
-  if (!s_gb.show) layout_stop_el(fr->start, fr->end - fr->start, band_top, band_bot);
-  else s_se.show = false;
-#ifndef PBL_PLATFORM_APLITE
-  if (s_gb.show && s_gb.was[0]) {
-    const int with = s_md.n;
+  layout_gb(fr->start, w, val_y, now_min, t->tm_sec);
+  layout_mods(fr, band_top, band_bot);
+  if (s_gb.was[0] && (s_md.n < with || !s_gb.show)) {   // it cost a module its place
     s_gb_nowas = true;
-    layout_gb(fr->start, fr->end - fr->start, band_top, band_bot, now_min, t->tm_sec);
-    layout_modules(s_f_mod, s_f_cap, fr->start, fr->end - fr->start - (s_gb.show ? s_gb.w + s_gb.gap : 0), band_top, band_bot);
-    if (s_md.n <= with) {   // it cost nothing: back with it
-      s_gb_nowas = false;
-      layout_gb(fr->start, fr->end - fr->start, band_top, band_bot, now_min, t->tm_sec);
-      layout_modules(s_f_mod, s_f_cap, fr->start, fr->end - fr->start - (s_gb.show ? s_gb.w + s_gb.gap : 0), band_top, band_bot);
-    }
+    layout_gb(fr->start, w, val_y, now_min, t->tm_sec);
+    layout_mods(fr, band_top, band_bot);
   }
-#endif
-}
-
-static GColor chip_color(int route) {   // 0 G, 1 B
-#ifdef PBL_COLOR
-  return route ? GColorFromHEX(0x0055AA) : GColorFromHEX(0x00AA55);
 #else
-  (void)route; return s_ink;
+  layout_gb(fr->start, w, val_y, now_min, t->tm_sec);
+  layout_mods(fr, band_top, band_bot);
 #endif
-}
-static void paint_gb(void) __attribute__((noinline));
-static void paint_gb(void) {
-  // The route that leaves later, if they have parted, takes the dim ink.
-  graphics_context_set_fill_color(s_ctx, s_gb.later == 1 ? s_dim : chip_color(0));
-  graphics_fill_rect(s_ctx, GRect(s_gb.cx, s_gb.cy, s_gb.sq, s_gb.sq), 0, GCornerNone);
-  graphics_context_set_fill_color(s_ctx, s_gb.later == 2 ? s_dim : chip_color(1));
-  graphics_fill_rect(s_ctx, GRect(s_gb.cx + s_gb.sq + sc(1), s_gb.cy, s_gb.sq, s_gb.sq), 0, GCornerNone);
-  graphics_context_set_text_color(s_ctx, PBL_IF_COLOR_ELSE(GColorWhite, s_ground));
-  draw_run_s("G", s_f_label, s_gb.gx, s_gb.ty, false, 0);
-  draw_run_s("B", s_f_label, s_gb.bx, s_gb.ty, false, 0);
-  graphics_context_set_text_color(s_ctx, s_ink);
-  if (s_gb.now) {
-    draw_run_s(s_gb.min, s_f_label, s_gb.vx, s_gb.vy, false, TRACK);
-  } else {
-    draw_run_s(s_gb.min, s_f_mod, s_gb.vx, s_gb.vy, true, 0);
-    graphics_context_set_text_color(s_ctx, s_dim);
-    draw_run_s(s_gb.unit, s_f_cap, s_gb.mx, s_gb.my, false, TRACK);
-  }
-  if (s_gb.at[0]) {
-    graphics_context_set_text_color(s_ctx, s_dim);
-    draw_run_s(s_gb.at, s_f_cap, s_gb.ax, s_gb.ay, false, TRACK);
-#ifndef PBL_PLATFORM_APLITE
-    if (s_gb.was[0]) draw_run_s(s_gb.was, s_f_cap, s_gb.wx, s_gb.ay, false, TRACK);
-#endif
-  }
+  // The modules' figures stand on one line with the second countdown's.
+  if (s_md.n && s_gb.show) s_md.y = val_y - s_md.label_h - s_md.lgap;
 }
 
 // ---- the quiet face: away from the hub, or outside its hours, there is
@@ -1842,17 +1888,16 @@ static void format_dist(char *out, size_t n, int metres) {
 // A stop's name cut down to the room there is: a word at a time from the
 // end, so it never stops mid-word, and a glyph at a time only when one word
 // alone is too wide. Inlined, so the text renderer is no deeper for it.
+#ifdef HAS_WAVE
 static inline __attribute__((always_inline)) void fit_name(char *s, GFont f, int room) {
   while (s[0] && run_w(s, f, false, TRACK) > room) {
-    char *e = strrchr(s, ' ');
-    if (!e) {
-      e = s + strlen(s) - 1;
-      while (e > s && ((unsigned char)*e & 0xC0) == 0x80) e--;
-    }
+    char *e = find_last(s, ' ');
+    if (!e) e = s + strlen(s) - 1;
     *e = 0;
     while (e > s && e[-1] == ' ') *--e = 0;
   }
 }
+#endif
 
 #define SV_BADGE_GAP 5     // badge to the first time
 // A live time's mark: a small broadcast arc in the accent, the sign transit
@@ -1876,7 +1921,7 @@ static inline __attribute__((always_inline)) void layout_board_head(const Frame 
   s_svl.m_val = barlow_metrics(measure("8", s_f_board).h);
   s_svl.m_bad = barlow_metrics(measure("8", s_f_label).h);
   s_svl.dist_w = 0;
-  const char *word = strchr(s_wave[0].when, ' ');
+  const char *word = find(s_wave[0].when, ' ');
   if (word && word[1]) {
     strncpy(s_svl.dist, word + 1, sizeof(s_svl.dist) - 1); s_svl.dist[sizeof(s_svl.dist) - 1] = 0;
     s_svl.dist_w = run_w(s_svl.dist, s_f_cap, false, TRACK);
@@ -2066,74 +2111,6 @@ static void paint_rain(void) {
 }
 #endif
 
-// ---- the stop the countdown is for: its name and, when the fix put the
-// wearer off it, how far, at the outer end of the band the modules share,
-// where the hub's chips go. The name gives way a word at a time, so the
-// modules keep their room; the yard's answer takes the place too.
-// The stop's name lines are fitted through one call, not fit_name inlined at
-// each: layout, not painting, so the extra frame costs the renderer nothing.
-static void fit_label(char *s, int room) __attribute__((noinline));
-static void fit_label(char *s, int room) { fit_name(s, s_f_label, room); }
-
-static void layout_stop_el(int c_start, int avail_w, int band_top, int band_bot) {
-  s_se.show = false;
-  if (!s_se.want) return;
-  s_se.dist[0] = 0;
-  if (s_cd.dist > 0) format_dist(s_se.dist, sizeof(s_se.dist), s_cd.dist);
-  // In the badge font, a size up from the captions, so the name reads at a
-  // glance; the distance under it in the same.
-  s_se.m = barlow_metrics(measure("BPM", s_f_label).h);
-  // Each line's room is the band's width where the line sits clear below
-  // the modules' rows, and what the modules leave where it doesn't: the
-  // name, on the bottom line, mostly runs full width under them.
-  const int cap = s_se.m.cap, step = cap + sc(MOD_LABEL_GAP);
-  const int md_bot = s_md.n ? s_md.y + s_md.label_h + s_md.lgap + s_md.m_val.cap : band_top;
-  const int narrow = s_md.n ? avail_w - s_md.total - sc(MOD_GAP) : avail_w;
-#define SE_ROOM(top_y) ((s_md.n && (top_y) < md_bot) ? narrow : avail_w)
-  strncpy(s_se.name, s_cd.stop, sizeof(s_se.name) - 1); s_se.name[sizeof(s_se.name) - 1] = 0;
-  s_se.name2[0] = 0;
-  int room = SE_ROOM(band_bot - cap);
-  // A name too long for its room goes onto a second line, a word at a time,
-  // rather than lose its words; one line, cut, only where two don't fit.
-  if (run_w(s_se.name, s_f_label, false, TRACK) > room) {
-    memcpy(s_se.name2, s_se.name, sizeof(s_se.name2));
-    fit_label(s_se.name, SE_ROOM(band_bot - cap - step));
-    const char *rest = s_se.name2 + strlen(s_se.name);
-    while (*rest == ' ') rest++;
-    memmove(s_se.name2, rest, strlen(rest) + 1);
-    fit_label(s_se.name2, room);
-  }
-  int lines = (s_se.name2[0] ? 2 : 1) + (s_se.dist[0] ? 1 : 0);
-  int h = lines * cap + (lines - 1) * sc(MOD_LABEL_GAP);
-  if (band_bot - band_top < h && s_se.name2[0]) { s_se.name2[0] = 0; lines--; h = lines * cap + (lines - 1) * sc(MOD_LABEL_GAP); }
-  if (band_bot - band_top < h) return;
-  if (s_se.dist[0]) fit_label(s_se.dist, SE_ROOM(band_bot - h));
-#undef SE_ROOM
-  int nw = run_w(s_se.name, s_f_label, false, TRACK);
-  const int nw2 = s_se.name2[0] ? run_w(s_se.name2, s_f_label, false, TRACK) : 0;
-  if (nw2 > nw) nw = nw2;
-  const int dw = s_se.dist[0] ? run_w(s_se.dist, s_f_label, false, TRACK) : 0;
-  s_se.w = nw > dw ? nw : dw;
-  if (!s_se.w || s_se.w > avail_w) return;
-  s_se.gap = sc(MOD_GAP);
-  s_se.x = c_start + avail_w - s_se.w;
-  // Over the route's tab, so the bus reads as one stack at the outer edge:
-  // the distance first, in ink, then the name.
-  const int top = band_bot - h;
-  s_se.y_dist = top - s_se.m.bearing;
-  s_se.y_name = s_se.y_dist + (s_se.dist[0] ? step : 0);
-  s_se.y_name2 = s_se.y_name + step;
-  s_se.show = true;
-}
-static void paint_stop_el(void) __attribute__((noinline));
-static void paint_stop_el(void) {
-  graphics_context_set_text_color(s_ctx, s_ink);
-  draw_run(s_se.name, s_f_label, s_se.x + s_se.w - run_w(s_se.name, s_f_label, false, TRACK), s_se.y_name, false, TRACK);
-  if (s_se.name2[0]) draw_run(s_se.name2, s_f_label, s_se.x + s_se.w - run_w(s_se.name2, s_f_label, false, TRACK), s_se.y_name2, false, TRACK);
-  if (!s_se.dist[0]) return;
-  draw_run(s_se.dist, s_f_label, s_se.x + s_se.w - run_w(s_se.dist, s_f_label, false, TRACK), s_se.y_dist, false, TRACK);
-}
-
 // ---- zone 03/04: the time, flush to the outer edge so the minute survives
 // a cuff that hides the hour.
 static struct {
@@ -2253,13 +2230,8 @@ static struct {
   char dow[8], date[12], num[8];
   const char *unit;
   const char *label;          // over the block, at the yard; none elsewhere
-#ifdef HAS_STOPCD
-  bool badge, live;           // the label is a route's tab on the block, at a stop; live, its time is predicted
-  char day[10];               // in the block over the unit: the weekday, when the bus is another day's
-  const char *head;           // the headsign beside the tab, with a dot: filled for a live time, a ring for the timetable
-  int bx, by, bw, bh, gx, gy, bl;   // the tab and its letters; bl its logical x
-  int head_x, head_y, dot_x, dot_y, dot_r, day_dy, stripe;
-#endif
+  bool bare_block;            // the date alone: the stop's own lines stand where the block would
+  int ahead, date_w;          // days to the bus counted to; the date column's width
   bool now, solid, bare;
   GSize z_num;
   Metrics m_min, m_num, m_dow, m_date;
@@ -2268,6 +2240,110 @@ static struct {
   GFont f_num;
   bool show_date;
 } s_bk;
+
+// ---- a stop's lines: its name, a note where there's something to know, and
+// for each bus shown where it's going and its badges.
+// TO TRANSIT CENTER and its badges, ending at the outer edge, in the room
+// from start.
+static void layout_to(int k, int i, const Frame *fr, int start, int y) __attribute__((noinline));
+static void layout_to(int k, int i, const Frame *fr, int start, int y) {
+  const CdRow *d = &s_cd.d[i];
+  int x = row_end(fr, y, BADGE_H), nb = 0;
+  // The last badge is the outermost, so from the end of the list.
+  int at[3];
+  const int len = strlen(d->routes);
+  at[nb++] = 0;
+  for (int c = 0; c < len && nb < 3; c++) if (d->routes[c] == ',') at[nb++] = c + 1;
+  for (int b = nb - 1; b >= 0; b--) {
+    const int stop = b == nb - 1 ? len : at[b + 1] - 1;
+    x = badge_put(d->routes + at[b], stop - at[b], d->col[b], x, y) - (b ? BADGE_H / 7 : 0);
+  }
+  x -= sc(3);
+  char *to = s_ln.to[k];
+  if (!d->to[0]) return;
+  snprintf(to, sizeof(s_ln.to[k]), "TO %s", d->to);
+  if (run_w(to, s_f_to, false, 0) > x - start) {
+    char *c = find_last(to, ' ');   // no strstr: newlib's costs the Classic a kilobyte
+    if (!strcmp(c, " CENTER")) strcpy(c, " CTR");
+  }
+  if (run_w(to, s_f_to, false, 0) > x - start) memmove(to, to + 3, strlen(to + 3) + 1);   // the TO goes before a word of the place does
+  fit(to, s_f_to, x - start);
+  line_put(to, s_f_to, x, y + (BADGE_H - cap_of(s_f_to)) / 2, false);
+}
+
+static const char *const DAYS[7] = { "SUNDAY", "MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY" };
+// Everything a stop's face has but the modules and, for one bus, the big
+// minutes, which are the block's. foot is the content's last row.
+static void layout_stop(const struct tm *t, const Frame *fr, const Frame *band, int band_top, int foot, bool peek) __attribute__((noinline));
+static void layout_stop(const struct tm *t, const Frame *fr, const Frame *band, int band_top, int foot, bool peek) {
+  s_ln.n = s_ln.nb = 0;
+  const int to_y = s_bk.block_y - TO_GAP - BADGE_H;
+  const int cl = cap_of(s_f_label), big = cap_of(s_f_bigdate), note_y = to_y - LINE_GAP - cl, name_y = note_y - LINE_GAP - cl - 1;
+  const int date_end = s_bk.show_date ? fr->start + s_bk.date_w + sc(4) : fr->start;
+  // The modules: their figures on the note's line, their icons on the name's.
+  layout_band(band, false, band_top, to_y, t);
+  if (s_md.n) s_md.y = note_y + cl - s_md.m_val.cap + (s_md.m_val.cap - cl) - s_md.label_h - s_md.lgap;
+  const int mod_end = s_md.n ? band->start + s_md.total + sc(4) : fr->start;
+  // Beside the icons, which are narrower than the figures under them.
+  int icons_end = fr->start;
+  if (s_md.n && s_set.mod_icons != MOD_ICONS_OFF && !s_md.m[s_md.n - 1].big && s_md.m[s_md.n - 1].kind != MODULE_HILO)
+    icons_end = band->start + s_md.total - s_md.widths[s_md.n - 1] + module_icon_w(&s_md.m[s_md.n - 1], s_md.icon) + sc(4);
+  else if (s_md.n) icons_end = mod_end;
+  if (name_y >= band_top - 1) {
+    memcpy(s_ln.name, s_cd.stop, sizeof(s_ln.name));
+    const int end = row_end(fr, name_y, cl);
+    fit(s_ln.name, s_f_label, end - icons_end);
+    line_put(s_ln.name, s_f_label, end, name_y, true);
+  }
+  if (s_cd.shut) {
+    // Closed, and where to go instead.
+    const int y = to_y + sc(2), y2 = y + big + 2 * LINE_GAP + 1;
+    line_put("STOP CLOSED", s_f_bigdate, row_end(fr, y, big), y, false);
+    if (!s_cd.alt[0] || peek) return;
+    snprintf(s_ln.alt, sizeof(s_ln.alt), "TRY %s", s_cd.alt);
+    const int end = row_end(fr, y2, cap_of(s_f_to));
+    fit(s_ln.alt, s_f_to, end - date_end);
+    line_put(s_ln.alt, s_f_to, end, y2, false);
+    format_dist(s_ln.note, sizeof(s_ln.note), s_cd.dist);
+    const int y3 = y2 + cap_of(s_f_to) + LINE_GAP;
+    line_put(s_ln.note, s_f_to, row_end(fr, y3, cap_of(s_f_to)), y3, false);
+    return;
+  }
+  const CdRow *d = &s_cd.d[s_cd_cur];
+  if (s_cd_two >= 0) {
+    // Both ways, a row and its minutes each.
+    const int tall = BADGE_H + sc(3) + big;
+    for (int k = 0; k < 2; k++) {
+      const int i = k ? s_cd_two : s_cd_cur;
+      const int y = foot - tall - (k ? 0 : tall + LINE_GAP + 1), ny = y + BADGE_H + sc(3);
+      layout_to(k, i, fr, k ? date_end : mod_end, y);
+      const int m = (int)((s_cd.d[i].at - (s_now - t->tm_sec)) / 60);
+      if (m <= 0) strcpy(s_ln.num[k], "NOW"); else snprintf(s_ln.num[k], sizeof(s_ln.num[k]), "%d MIN", m);
+      line_put(s_ln.num[k], s_f_bigdate, row_end(fr, ny, big), ny, false);
+    }
+    return;
+  }
+  layout_to(0, s_cd_cur, fr, fr->start, to_y);
+  // One note, and only when it's news: the last bus, a time that's only the
+  // timetable's, how far the stop is.
+  s_ln.note[0] = 0;
+  if (d->flags & ROW_LAST) strcpy(s_ln.note, "LAST BUS");
+  else if ((d->flags & ROW_TIMETABLE) && d->at - s_now < 30 * 60) strcpy(s_ln.note, "SCHEDULED");
+  else if (s_cd.dist > 0) format_dist(s_ln.note, sizeof(s_ln.note), s_cd.dist);
+  if (note_y >= band_top) line_put(s_ln.note, s_f_label, row_end(fr, note_y, cl), note_y, false);
+  // Another day's: the day, then the time.
+  if (s_bk.bare_block) {
+    const time_t at = d->at;
+    const int wd = s_bk.ahead == 1 ? -1 : (t->tm_wday + s_bk.ahead) % 7;
+    strcpy(s_ln.day, wd < 0 ? "TOMORROW" : DAYS[wd]);
+    const struct tm *a = localtime(&at);
+    snprintf(s_ln.clock, sizeof(s_ln.clock), use_24h() ? "%d:%02d" : a->tm_hour < 12 ? "%d:%02d AM" : "%d:%02d PM", display_hour(a->tm_hour), a->tm_min);
+    const int y2 = foot - big, y1 = y2 - LINE_GAP - big;
+    line_put(s_ln.day, s_f_bigdate, row_end(fr, y1, big), y1, false);
+    line_put(s_ln.clock, s_f_bigdate, row_end(fr, y2, big), y2, false);
+  }
+}
+
 
 static void layout_block(const struct tm *t, const Schedule *sch, const Frame *fr, GFont f_num, int row_gap, bool date) __attribute__((noinline));
 static void layout_block(const struct tm *t, const Schedule *sch, const Frame *fr, GFont f_num, int row_gap, bool date) {
@@ -2292,23 +2368,34 @@ static void layout_block(const struct tm *t, const Schedule *sch, const Frame *f
       snprintf(s_bk.num, sizeof(s_bk.num), "%d", sch->remaining);
     }
   }
-#ifdef HAS_STOPCD
-  s_bk.badge = false; s_bk.live = false; s_bk.day[0] = 0; s_bk.head = "";
+  s_bk.bare_block = false; s_bk.ahead = 0;
   if (s_cd_shown) {
-    const CdDep *d = &s_cd.d[s_cd_cur];
-    s_bk.label = d->route; s_bk.badge = true; s_bk.live = d->live; s_bk.head = d->head;
-    // Past the hour the block reads the departure's clock time, a size
-    // down, with its AM or PM where the watch says so; a bus another day's
-    // has its day beside the badge: TOMORROW, or the weekday.
-    if (!sch->is_now && sch->remaining > CD_CLOCK_MIN) {
-      snprintf(s_bk.num, sizeof(s_bk.num), "%d:%02d", display_hour(sch->next_h), sch->next_m);
-      s_bk.unit = use_24h() ? "" : sch->next_h < 12 ? "AM" : "PM";
-      f_num = s_f_count_s;
+    if (s_cd.shut || s_cd_cur < 0) s_bk.bare_block = true;
+    else {
+      const time_t midnight = s_now - (t->tm_hour * 3600 + t->tm_min * 60 + t->tm_sec);
+      s_bk.ahead = (int)((s_cd.d[s_cd_cur].at - midnight) / 86400);
+      s_bk.bare_block = s_cd_two >= 0 || (s_bk.ahead >= 1 && sch->remaining > CD_CLOCK_MIN);
+      // Past the hour the block reads the departure's clock time, a size
+      // down, with its AM or PM where the watch says so.
+      if (!sch->is_now && sch->remaining > CD_CLOCK_MIN) {
+        snprintf(s_bk.num, sizeof(s_bk.num), "%d:%02d", display_hour(sch->next_h), sch->next_m);
+        s_bk.unit = use_24h() ? "" : sch->next_h < 12 ? "AM" : "PM";
+        if (!s_bk.bare_block) f_num = s_f_count_s;
+      }
+      if (s_bk.bare_block) { strcpy(s_bk.num, "0"); s_bk.unit = ""; }
     }
-    const time_t midnight = s_now - (t->tm_hour * 3600 + t->tm_min * 60 + t->tm_sec);
-    const int ahead = (int)((d->at - midnight) / 86400);
-    static const char *const DOW3[7] = { "SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT" };
-    if (ahead >= 1) strcpy(s_bk.day, DOW3[(t->tm_wday + ahead) % 7]);   // WED beside TUE's date reads as tomorrow
+    if (s_cd.shut) { strcpy(s_bk.num, "0"); s_bk.unit = ""; }
+    if (s_bk.bare_block) s_bk.now = s_bk.solid = false;
+  }
+#ifdef HAS_YARD
+  else if (transit_fresh(s_now) && s_tr.state == 1) {
+    // At the hub, who leaves: ROUTES 1-15.
+    const int now_min = t->tm_hour * 60 + t->tm_min;
+    for (int i = 0; i < H_MAX; i++) {
+      if (s_tr.h[i] == TR_NONE || (int)s_tr.h[i] < now_min) continue;
+      if (s_tr.which[i] < 2) s_bk.label = s_tr.who[s_tr.which[i]];
+      break;
+    }
   }
 #endif
 
@@ -2338,18 +2425,9 @@ static void layout_block(const struct tm *t, const Schedule *sch, const Frame *f
   const GFont f_label = s_f_label, f_date = s_f_date;
   s_bk.f_num = f_num; s_bk.show_date = date;
   s_bk.z_num = measure(s_bk.num, f_num);
-  // NOW carries no unit, nor a 24-hour clock time; another day's bus has its
-  // day in the column over the unit, or alone where there is none.
-#ifdef HAS_STOPCD
-  const bool bare = s_bk.now || (!s_bk.unit[0] && !s_bk.day[0]);
-  const int unit_w = s_bk.unit[0] ? run_w(s_bk.unit, f_label, false, TRACK) : 0;
-  const int day_w = s_bk.day[0] ? run_w(s_bk.day, f_label, false, TRACK) : 0;
-  const int min_w = bare ? 0 : unit_w > day_w ? unit_w : day_w;
-  s_bk.day_dy = s_bk.unit[0] ? 0 : 1;   // the day on the baseline itself when it stands alone
-#else
+  // NOW carries no unit, nor a 24-hour clock time.
   const bool bare = s_bk.now || !s_bk.unit[0];
   const int min_w = bare ? 0 : run_w(s_bk.unit, f_label, false, TRACK);
-#endif
   s_bk.m_min = barlow_metrics(bare ? 0 : measure("8", f_label).h);
   s_bk.m_num = barlow_metrics(s_bk.z_num.h);
   s_bk.m_dow = barlow_metrics(measure(s_bk.dow, f_date).h);
@@ -2368,6 +2446,7 @@ static void layout_block(const struct tm *t, const Schedule *sch, const Frame *f
   // the weekday/date column. Should a label outgrow the row, the block's own
   // padding gives way first and the normal state keeps the design's spacing.
   int date_w = date ? (dow_w > date_w2 ? dow_w : date_w2) : 0;
+  s_bk.date_w = date_w;
   int pad_in, pad_out, over;
   for (int pass = 0;; pass++) {
     const int avail = fr->end - fr->start - date_w - sc(ROW_GAP);
@@ -2408,36 +2487,15 @@ static void layout_block(const struct tm *t, const Schedule *sch, const Frame *f
   s_bk.dow_y = s_bk.date_y - sc(DOW_GAP) - s_bk.m_dow.cap;
   // A label stands over the block, and the band above ends there.
   s_bk.top = s_bk.block_y;
-#ifdef HAS_STOPCD
-  if (s_bk.badge) {
-    // The route's tab, square, on the block's top edge at the outer end, and
-    // a stripe in its colour along that edge: the block is the bus's, solid
-    // or not. Beside the tab, to the wrist, the headsign and before it a
-    // dot: filled for a live time, a ring for the timetable's.
-    const Metrics mb = barlow_metrics(measure("8", s_f_label).h);
-    const int gw = run_w(s_bk.label, s_f_label, false, 0), pad = sc(3);
-    s_bk.bh = mb.cap + 2 * pad;
-    s_bk.bw = gw + 2 * pad < s_bk.bh + sc(2) ? s_bk.bh + sc(2) : gw + 2 * pad;
-    s_bk.stripe = s_w > REF_W ? 2 : 1;
-    s_bk.by = s_bk.block_y - s_bk.bh;
-    s_bk.bl = TAB_END - s_bk.bw;
-    s_bk.bx = mapx(s_bk.bl, s_bk.bw);
-    s_bk.gx = s_bk.bx + (s_bk.bw - gw + 1) / 2;
-    s_bk.gy = s_bk.by + pad - mb.bearing;
-    s_bk.top = s_bk.by - sc(2);
-    int wrist = s_bk.bl - sc(4);
-    if (s_bk.head[0]) {
-      s_bk.head_x = wrist - run_w(s_bk.head, s_f_label, false, TRACK);
-      s_bk.head_y = s_bk.by + pad - mb.bearing;
-      wrist = s_bk.head_x - sc(4);
-    }
-    s_bk.dot_r = sc(5) / 2;
-    s_bk.dot_x = wrist - 2 * s_bk.dot_r;
-    s_bk.dot_y = s_bk.by + s_bk.bh / 2;
+  if (s_bk.label && !s_quiet_face) {
+    // Over the block at the outer edge, where a stop's has where it's going.
+    const int c = cap_of(s_f_to);
+    s_bk.top = s_bk.block_y - TO_GAP - (BADGE_H + c) / 2;
+    s_bk.label_y = s_bk.top;
+    s_bk.top -= sc(2);
   }
-#endif
 #ifdef HAS_YARD
-  if (s_bk.label && !s_bk.badge) {
+  else if (s_bk.label) {
     s_bk.label_y = s_bk.num_y - sc(YARD_GAP) - s_m_cap.cap - s_m_cap.bearing;
     s_bk.label_x = fr->end - run_w(s_bk.label, s_f_cap, false, TRACK);
     s_bk.top = s_bk.label_y + s_m_cap.bearing - sc(4);
@@ -2445,13 +2503,9 @@ static void layout_block(const struct tm *t, const Schedule *sch, const Frame *f
 #endif
 }
 
-#ifdef PBL_ROUND
-#define STRIPE_W (TAB_END - s_bk.block_x)   // out to the tab's edge
-#else
-#define STRIPE_W s_bk.block_w
-#endif
 static void paint_block(int fr_start) __attribute__((noinline));
 static void paint_block(int fr_start) {
+  if (s_bk.bare_block) goto date;
   if (s_bk.solid) {
     const GColor fill = s_bk.now ? s_ink : accent();
     graphics_context_set_fill_color(s_ctx, fill);
@@ -2471,41 +2525,14 @@ static void paint_block(int fr_start) {
     const int unit_y = s_bk.num_y + s_bk.m_num.cap - s_bk.m_min.cap - s_bk.m_min.bearing;
     if (!s_bk.bare && s_bk.unit[0])
       draw_run_s(s_bk.unit, s_f_label, x + s_bk.num_w + sc(LABEL_GAP), unit_y, false, TRACK);
-#ifdef HAS_STOPCD
-    // The day over the unit, in the number's own height.
-    if (!s_bk.bare && s_bk.day[0])
-      draw_run_s(s_bk.day, s_f_label, x + s_bk.num_w + sc(LABEL_GAP),
-                 unit_y - (s_bk.day_dy ? 0 : s_bk.m_min.cap + sc(3)), false, TRACK);
-#endif
   }
-#ifdef HAS_STOPCD
-  if (s_bk.badge) {
-    const GColor fill = PBL_IF_COLOR_ELSE(GColorFromHEX(s_cd.d[s_cd_cur].col), s_ink);
-    graphics_context_set_fill_color(s_ctx, fill);
-    graphics_fill_rect(s_ctx, GRect(mapx(s_bk.block_x, STRIPE_W), s_bk.block_y, STRIPE_W, s_bk.stripe), 0, GCornerNone);
-    graphics_fill_rect(s_ctx, GRect(s_bk.bx, s_bk.by, s_bk.bw, s_bk.bh), 0, GCornerNone);
-    graphics_context_set_text_color(s_ctx, PBL_IF_COLOR_ELSE(GColorBlack, s_ground));
-    draw_run_s(s_bk.label, s_f_label, s_bk.gx, s_bk.gy, false, 0);
-    if (s_bk.head[0]) {
-      graphics_context_set_text_color(s_ctx, s_ink);
-      draw_run(s_bk.head, s_f_label, s_bk.head_x, s_bk.head_y, false, TRACK);
-    }
-    const GPoint dot = GPoint(mapx(s_bk.dot_x, 2 * s_bk.dot_r) + s_bk.dot_r, s_bk.dot_y);
-    if (s_bk.live) {
-      graphics_context_set_fill_color(s_ctx, PBL_IF_COLOR_ELSE(GColorFromHEX(0x55AAFF), s_ink));
-      graphics_fill_circle(s_ctx, dot, s_bk.dot_r);
-    } else {
-      graphics_context_set_stroke_color(s_ctx, s_dim);
-      graphics_draw_circle(s_ctx, dot, s_bk.dot_r);
-    }
-  }
-#endif
 #ifdef HAS_YARD
-  if (s_bk.label && !s_bk.badge) {
+  if (s_bk.label && s_quiet_face) {
     graphics_context_set_text_color(s_ctx, s_ink);
     draw_run(s_bk.label, s_f_cap, s_bk.label_x, s_bk.label_y, false, TRACK);
   }
 #endif
+date:
   if (!s_bk.show_date) return;
   graphics_context_set_text_color(s_ctx, s_ink);
   draw_run(s_bk.dow, s_f_date, fr_start, s_bk.dow_y - s_bk.m_dow.bearing, false, TRACK);
@@ -2572,11 +2599,10 @@ static void face_update(Layer *layer, GContext *ctx) {
   // Either way the edge is the hairline, not the rail.
   yard = YARD_ON();
   // A flick at a stop with a bus soon: the countdown for that bus.
-#ifdef HAS_STOPCD
   s_cd_cur = (int8_t)cd_current(now);
-  s_cd_shown = !at_hub && !yard && s_cd_cur >= 0;
-  s_glance = s_cd_shown && !s_cd.pinned;
-#endif
+  s_cd_two = (int8_t)(s_cd_cur >= 0 ? cd_other(s_cd_cur, now) : -1);
+  s_cd_shown = !at_hub && !yard && (s_cd_cur >= 0 || (s_cd.shut && s_sv.lit));
+  s_glance = s_cd_shown && (s_cd_cur < 0 || !cd_counts(s_cd_cur, now));
   idle = !at_hub && !AT_STOP() && s_set.transit != TRANSIT_CHIPS && !yard;
   s_quiet_face = idle || yard;
 
@@ -2584,8 +2610,7 @@ static void face_update(Layer *layer, GContext *ctx) {
   graphics_context_set_fill_color(ctx, s_ground);
   graphics_fill_rect(ctx, full, 0, GCornerNone);
 
-  // A glance's edge is the flick's hairline, draining as its answer goes; a pinned countdown's the rail, capped at
-  // its top as a pin's head: the one going, the other staying, told at the edge a sleeve uncovers first.
+  // With nothing counting down the edge is the flick's hairline, draining as its answer goes; else the rail.
   if (s_quiet_face || s_glance) draw_hairline(ctx, b.size.h);
   else draw_rail(ctx, &sch, b.size.h);
 
@@ -2597,9 +2622,6 @@ static void face_update(Layer *layer, GContext *ctx) {
   round_frames(&fr, peek, idle);
 #endif
 
-  // The countdown's stop sits in the band where the hub's chips would, while
-  // it runs, and the yard's answer takes the place too.
-  s_se.want = s_cd.stop[0] && AT_STOP();
 #ifdef HAS_WAVE
   wave = s_sv.valid && s_sv.wave && !yard;
 #else
@@ -2618,9 +2640,23 @@ static void face_update(Layer *layer, GContext *ctx) {
 #endif
     if (idle) layout_idle(t, &FR_FOOT);
     else if (peek) layout_block(t, &sch, &FR_FOOT, s_f_count_s, BLOCK_ROW_GAP_P, false);
-    else layout_block(t, &sch, &FR_FOOT, s_f_count, BLOCK_ROW_GAP, true);
+    else {
+#ifdef PBL_ROUND
+      // Lines over the countdown: it sits a little lower, and the date stays where the circle has room for it.
+      if (!yard) FR_FOOT.bot += 12;
+      layout_block(t, &sch, &FR_FOOT, s_f_count, BLOCK_ROW_GAP, true);
+      if (!yard) { s_bk.date_y -= 12; s_bk.dow_y -= 12; }
+#else
+      layout_block(t, &sch, &FR_FOOT, s_f_count, BLOCK_ROW_GAP, true);
+#endif
+    }
     const int band_bot = idle ? s_id.top : s_bk.top;
-    layout_band(&FR_BAND, at_hub, s_tm.band_top, band_bot, t);
+    if (AT_STOP()) layout_stop(t, &FR_FOOT, &FR_BAND, s_tm.band_top, FR_FOOT.bot - sc(BLOCK_PAD_B), peek);
+    else {
+      s_ln.n = s_ln.nb = 0;
+      layout_band(&FR_BAND, at_hub, s_tm.band_top, band_bot, t);
+      if (s_bk.label && at_hub && !peek) line_put(s_bk.label, s_f_to, row_end(&FR_FOOT, s_bk.label_y, 12), s_bk.label_y, false);
+    }
     // The quiet face has nothing at the outer end: the modules go there too,
     // in their order, out from under the sleeve.
     if (idle && s_md.n) s_md.x0 = FR_BAND.end - s_md.total + modules_hang();
@@ -2642,8 +2678,7 @@ static void face_update(Layer *layer, GContext *ctx) {
     if (idle) paint_idle();
     else paint_block(FR_FOOT.start);
     paint_modules();
-    if (s_gb.show) paint_gb();
-    if (s_se.show) paint_stop_el();
+    if (!idle && !yard) paint_lines();
 #ifdef HAS_RAIN
     if (s_rn.show) paint_rain();
 #endif
@@ -2662,7 +2697,7 @@ static void face_update(Layer *layer, GContext *ctx) {
   // ---- boarding buzz, once on the transition into the solid block: at the
   // hub by default, or wherever the countdown runs.
   const bool buzz = s_set.buzz == BUZZ_ALWAYS || (s_set.buzz == BUZZ_HUB && (at_hub || AT_STOP()));
-  if (!s_quiet_face && buzz && sch.remaining == THRESHOLD && s_last_remaining != THRESHOLD
+  if (!s_quiet_face && !s_glance && buzz && sch.remaining == THRESHOLD && s_last_remaining != THRESHOLD
       && !quiet_time_is_active()) {
     vibes_short_pulse();
   }
@@ -2676,6 +2711,7 @@ static void face_update(Layer *layer, GContext *ctx) {
 static bool s_ticking_seconds = false;
 
 static void tick_handler(struct tm *tick_time, TimeUnits units);
+static void cd_let_go(void);
 
 static void retune_tick(void) {
   const time_t now = time(NULL);
@@ -2696,7 +2732,7 @@ static void retune_tick(void) {
   s_ticking_seconds = want;
 }
 
-// ---- near a hub the watch, not a timer, says when the phone should look:
+// ---- near a hub, or with a stop's countdown up, the watch, not a timer, says when the phone should look:
 // after a hundred steps, about seventy metres, since it last did. Sitting at
 // home by the transit centre costs nothing; walking to it, the countdown is
 // on as you arrive. A watch without a step count asks every five minutes.
@@ -2717,7 +2753,7 @@ static void looked(void) {   // a fix has just been taken, by whoever asked
   s_look_at = time(NULL);
 }
 static void walk_look(void) {
-  if (!s_tr.near || s_set.transit == TRANSIT_OFF) return;
+  if ((!s_tr.near && !(s_cd_shown && !s_glance)) || s_set.transit == TRANSIT_OFF) return;
   const int32_t steps = steps_today();
   const bool due = steps >= 0
       ? (s_look_steps < 0 || steps < s_look_steps || steps - s_look_steps >= LOOK_STEPS)
@@ -2745,13 +2781,12 @@ static void yard_ask(void) {
 }
 #endif
 
-#ifdef HAS_STOPCD
 // Where the stop's system has live times, the phone is asked to look again
 // at five minutes and at one, so a late bus moves the countdown before it
 // reads NOW on an empty road. Twice a bus, and never within two minutes.
 static time_t s_cd_checked;
 static void cd_check(void) {
-  if (!s_cd_shown || !s_cd.live_sys) return;
+  if (!s_cd_shown || s_glance || !s_cd.live_sys) return;
   const time_t now = face_now();
   if (now - s_cd_checked < 120) return;
   struct tm *t = localtime(&now);
@@ -2762,14 +2797,12 @@ static void cd_check(void) {
   dict_write_uint8(out, MESSAGE_KEY_CD_CHECK, 1);
   if (app_message_outbox_send() == APP_MSG_OK) s_cd_checked = now;
 }
-#endif
 
 static void tick_handler(struct tm *tick_time, TimeUnits units) {
   retune_tick();
   if (units & MINUTE_UNIT) walk_look();
-#ifdef HAS_STOPCD
+  if (s_cd.n && !s_sv.lit && cd_current(face_now()) < 0) cd_let_go();   // its bus has gone
   cd_check();
-#endif
 #ifdef HAS_YARD
   yard_ask();
 #endif
@@ -2830,19 +2863,12 @@ static uint32_t drain_answer(void) {
   return (uint32_t)(end - t);
 }
 
-#ifdef HAS_STOPCD
-// A stop's countdown let go: a glance's, its answer gone; a pinned one's, flicked off, or its stop left behind.
+// A stop's countdown let go: its bus gone, or its stop left behind.
 static void cd_let_go(void) {
-  s_cd.n = 0; s_cd.stop[0] = 0; s_cd.pick[0] = 0; s_cd.pinned = false;
+  s_cd.n = 0; s_cd.shut = false; s_cd.stop[0] = 0;
   persist_delete(STOPCD_KEY);
 }
-// Pinned: kept, through the watch's menus too.
-static void cd_pin(void) {
-  s_cd.pinned = true;
-  persist_write_data(STOPCD_KEY, &s_cd, sizeof(s_cd));
-}
-static bool s_pin;   // a double flick before its answer came: pinned when it does
-#endif
+static void cd_keep(void) { persist_write_data(STOPCD_KEY, &s_cd, sizeof(s_cd)); }
 
 static void stopview_done(void *data) {
   (void)data;
@@ -2852,10 +2878,14 @@ static void stopview_done(void *data) {
   s_sv.pending = false;
   s_sv.lit = false;
   s_sv.draining = false;
-#ifdef HAS_STOPCD
-  if (!s_cd.pinned) cd_let_go();   // a glance, gone with its answer
-  s_pin = false;
-#endif
+  // The light gone, a countdown stays; an answer with nothing to count goes,
+  // back to the soonest bus where a later one was stepped to.
+  s_cd.shut = false;
+  if (cd_current(face_now()) < 0) {
+    int i = 0;
+    while (i < s_cd.n && !cd_counts(i, face_now())) i++;
+    if (i < s_cd.n) s_cd.cur = (uint8_t)i; else cd_let_go();
+  }
   retune_tick();
   layer_mark_dirty(s_face);
 }
@@ -2885,67 +2915,37 @@ static bool flick_asks(void) {
 // A flick of the wrist is felt as a burst of taps: out, and the snap back a
 // few hundred milliseconds later. Taps within TAP_SAME_MS of the last one are
 // that same flick and count for nothing, so one flick never reads as two.
-// A second flick starting within DOUBLE_MS of the first is a double: a pin.
-// (The 'Double flick' setting, a flick counting only as the second of two,
-// went with 1.34.0: the double is the pin now, and a stray flick costs only a
-// glance.)
 #define TAP_SAME_MS 300
-#define DOUBLE_MS 1500
-typedef struct { uint32_t last, first, let; } TapState;   // let: when a pin was flicked off
-static TapState s_tap;
-// 0 nothing (the same flick, or one hard on a pin let go: that gesture's), 1 a flick, 2 a double's second.
-static int tap_kind(TapState *t, uint32_t now) {
-  const bool same = t->last && now - t->last < TAP_SAME_MS;
-  t->last = now;
-  if (same || (t->let && now - t->let < DOUBLE_MS)) return 0;
-  const bool second = t->first && now - t->first <= DOUBLE_MS;
-  t->first = second ? 0 : now;   // a double's second is no double's first
-  return second ? 2 : 1;
-}
-
-#ifdef HAS_STOPCD
-static char s_was[8];   // the route a glance's flick stepped from: put back when that flick was a double's first
-static bool s_stepped;  // the last flick stepped
-#endif
+#define CD_ASK_AGAIN 60   // seconds: a flick on an answer older than this asks the phone too
+static uint32_t s_tapped;
 static void tap_handler(AccelAxisType axis, int32_t direction) {
   (void)axis; (void)direction;
   time_t sec; uint16_t ms;
   time_ms(&sec, &ms);
   const uint32_t at = (uint32_t)sec * 1000u + ms;
-  const int kind = tap_kind(&s_tap, at);
-  if (!kind) return;
+  const bool same = s_tapped && at - s_tapped < TAP_SAME_MS;
+  s_tapped = at;
+  if (same) return;
   // Every flick is heard: the light, and the seconds, at once. One made
   // while the phone is still answering an earlier flick (a stray one from
   // the arm swinging, say) lights the face again and waits on that answer.
   // The phone is asked only where the answer could be worth a fix
   // (flick_asks).
   light_enable_interaction();
-#ifdef HAS_STOPCD
-  const bool undo = s_stepped;
-  s_stepped = false;
-  if (s_cd.pinned && cd_current(face_now()) >= 0) {
-    // Pinned: a flick lets it go, and the plain face is back. A flick hard on it is the same gesture (a double
-    // flick to let go), not a glance.
-    cd_let_go(); s_tap.let = at; s_tap.first = 0;
-  } else if (kind == 2 && (s_sv.pending || s_glance)) {
-    // A double flick at a stop pins its countdown: the one up, or the one its first flick asked for, when it
-    // comes. That first flick, a glance's, stepped the route: put back, so the bus pinned is the one looked at.
-    if (undo) strcpy(s_cd.pick, s_was);
-    if (s_sv.pending) s_pin = true; else cd_pin();
-  } else {
-    if (s_sv.pending) return;
-    // A flick while a glance is up steps the countdown to the stop's next route, and keeps it up; with one route
-    // only, it is a flick like any other.
-    strcpy(s_was, s_cd.pick);
-    if (!s_sv.lit || !s_cd_shown || !(s_stepped = cd_step(face_now()))) goto ask;
-    stopview_hold(drain_answer());
+  // With a countdown up, a flick steps to the next place the stop's buses go,
+  // at once. If the answer isn't fresh the phone is asked as well: the wearer
+  // may have walked to another stop.
+  const time_t now = face_now();
+  if (s_cd_shown && cd_step(now)) {
+    cd_keep();
+    if (s_sv.pending || now - s_cd_got < CD_ASK_AGAIN) {
+      s_sv.lit = true;
+      if (!s_sv.pending) { drain_start(); stopview_hold(SV_SHOW_MS); }
+      retune_tick(); layer_mark_dirty(s_face);
+      return;
+    }
   }
-  retune_tick(); layer_mark_dirty(s_face);
-  return;
-ask:
-#else
   if (s_sv.pending) return;
-#endif
   s_sv.lit = true;
   drain_start();
   stopview_hold(SV_SHOW_MS);
@@ -2973,7 +2973,7 @@ static void take_wave(DictionaryIterator *iter, int i, uint32_t kr, uint32_t kw,
   w->n = 0;
   const char *p = tr ? tr->value->cstring : "";
   while (*p && w->n < WV_MAX) {
-    const char *e = strchr(p, ',');
+    const char *e = find(p, ',');
     const int len = e ? e - p : (int)strlen(p);
     const int k = len < (int)sizeof(w->lab[0]) - 1 ? len : (int)sizeof(w->lab[0]) - 1;
     memcpy(w->lab[w->n], p, k); w->lab[w->n][k] = 0;
@@ -2987,31 +2987,38 @@ static void take_wave(DictionaryIterator *iter, int i, uint32_t kr, uint32_t kw,
 }
 #endif
 
-// The phone's list, a line a departure: route|epoch seconds|colour|live.
-#ifdef HAS_STOPCD
+// The phone's list, a line a row: epoch seconds|flags|where to|route:colour,route:colour.
 static void take_list(const char *p) __attribute__((noinline));
 static void take_list(const char *p) {
   s_cd.n = 0;
   while (*p && s_cd.n < CD_MAX) {
-    const char *e = strchr(p, '\n');
+    const char *e = find(p, '\n');
     const int len = e ? e - p : (int)strlen(p);
-    char line[56], *f[5] = { 0 };
-    const int k = len < 55 ? len : 55;
+    char line[88], *f[4] = { 0 };
+    const int k = len < (int)sizeof(line) - 1 ? len : (int)sizeof(line) - 1;
     memcpy(line, p, k); line[k] = 0;
     int nf = 0;
-    for (char *q = line; nf < 5; ) { f[nf++] = q; char *bar = strchr(q, '|'); if (!bar) break; *bar = 0; q = bar + 1; }
-    if (nf >= 4) {
-      CdDep *d = &s_cd.d[s_cd.n++];
-      strncpy(d->route, f[0], sizeof(d->route) - 1); d->route[sizeof(d->route) - 1] = 0;
-      d->at = atoi(f[1]);
-      d->col = (uint32_t)atoi(f[2]) & 0xFFFFFF;   // decimal: the library's strtol faults on basalt
-      d->live = f[3][0] == '1';
-      strncpy(d->head, nf > 4 ? f[4] : "", sizeof(d->head) - 1); d->head[sizeof(d->head) - 1] = 0;
+    for (char *q = line; nf < 4; ) { f[nf++] = q; char *bar = find(q, '|'); if (!bar) break; *bar = 0; q = bar + 1; }
+    if (nf == 4) {
+      CdRow *d = &s_cd.d[s_cd.n++];
+      memset(d, 0, sizeof(*d));
+      d->at = atoi(f[0]);
+      d->flags = (uint8_t)atoi(f[1]);
+      strncpy(d->to, f[2], sizeof(d->to) - 1);
+      int c = 0, w = 0;
+      for (char *q = f[3]; *q && c < 3; c++) {
+        if (c) d->routes[w++] = ',';
+        while (*q && *q != ':' && w < (int)sizeof(d->routes) - 1) d->routes[w++] = *q++;
+        while (*q && *q != ':') q++;
+        d->col[c] = GColorFromHEX(*q ? (uint32_t)atoi(q + 1) : 0x888888).argb;   // decimal: the library's strtol faults on basalt
+        q = find(q, ',');
+        if (!q || w >= (int)sizeof(d->routes) - 2) break;
+        q++;
+      }
     }
     p = e ? e + 1 : p + len;
   }
 }
-#endif
 
 // n minutes past midnight, two bytes each, low first; TR_NONE for none.
 static void take_minutes(DictionaryIterator *iter, uint32_t key, uint16_t *out, int n) {
@@ -3037,10 +3044,27 @@ static void take_transit(DictionaryIterator *iter) {
   take_minutes(iter, MESSAGE_KEY_TR_G, s_tr.g, TR_MAX);
   take_minutes(iter, MESSAGE_KEY_TR_B, s_tr.b, TR_MAX);
   take_minutes(iter, MESSAGE_KEY_TR_H, s_tr.h, H_MAX);
+#ifdef HAS_YARD
+  Tuple *tl = dict_find(iter, MESSAGE_KEY_TR_L), *tli = dict_find(iter, MESSAGE_KEY_TR_LI);
+  memset(s_tr.who, 0, sizeof(s_tr.who));
+  if (tl) {
+    const char *p = tl->value->cstring, *e = find(p, '\n');
+    const size_t k = e ? (size_t)(e - p) : strlen(p);
+    strncpy(s_tr.who[0], p, k < sizeof(s_tr.who[0]) - 1 ? k : sizeof(s_tr.who[0]) - 1);
+    if (e) strncpy(s_tr.who[1], e + 1, sizeof(s_tr.who[1]) - 1);
+  }
+  for (int i = 0; i < H_MAX; i++) s_tr.which[i] = tl && tli && tli->length >= H_MAX ? tli->value->data[i] : 9;
+#endif
   s_tr.at = ta ? (time_t)ta->value->int32 : time(NULL);
   transit_save();
 }
 
+// A setting that's one byte: its place in s_set, or left as it was.
+static void take_byte(DictionaryIterator *iter, uint32_t key, void *to) __attribute__((noinline));
+static void take_byte(DictionaryIterator *iter, uint32_t key, void *to) {
+  Tuple *t = dict_find(iter, key);
+  if (t) *(uint8_t *)to = (uint8_t)tuple_int(t);
+}
 static void inbox_received(DictionaryIterator *iter, void *ctx) {
   Tuple *tp;
   take_transit(iter);
@@ -3062,14 +3086,12 @@ static void inbox_received(DictionaryIterator *iter, void *ctx) {
     layer_mark_dirty(s_face);
   }
 #endif
-#ifdef HAS_STOPCD
   // The phone's half-hourly look found the wearer gone from the stop.
   if ((tp = dict_find(iter, MESSAGE_KEY_CD_END))) {
     cd_let_go();   // pinned or not
     retune_tick();
     layer_mark_dirty(s_face);
   }
-#endif
   if ((tp = dict_find(iter, MESSAGE_KEY_SV_N))) {
     Tuple *ts = dict_find(iter, MESSAGE_KEY_SV_STOP);
     Tuple *td = dict_find(iter, MESSAGE_KEY_SV_DIST);
@@ -3088,30 +3110,33 @@ static void inbox_received(DictionaryIterator *iter, void *ctx) {
       take_wave(iter, 2, MESSAGE_KEY_SV_R3, MESSAGE_KEY_SV_W3, MESSAGE_KEY_SV_K3, MESSAGE_KEY_SV_T3, MESSAGE_KEY_SV_O3);
     }
 #endif
-#ifdef HAS_STOPCD
     // Every other answer is the stop's list, and the countdown is its: an
     // empty one ends the last, unless the phone says to keep it. A quiet one
-    // (the watch's own re-check near the end) only while its countdown is up,
-    // pinned or a glance still lit: after a glance has gone, it would put the
-    // countdown back with nothing to take it away again.
-    if (!s_sv.wave && !keep && (!quiet || s_cd.pinned || s_sv.lit)) {
-      Tuple *tl = dict_find(iter, MESSAGE_KEY_SV_LIST), *tv = dict_find(iter, MESSAGE_KEY_SV_LIVE);
+    // (the watch's own re-check near the end) only while its countdown is up.
+    // From the same stop, the row the wearer stepped to stays the one shown.
+    if (!s_sv.wave && !keep && (!quiet || s_cd.n)) {
+      Tuple *tl = dict_find(iter, MESSAGE_KEY_SV_LIST), *tv = dict_find(iter, MESSAGE_KEY_SV_LIVE), *tx = dict_find(iter, MESSAGE_KEY_SV_SHUT);
+      static CdRow was;
+      const bool same = s_cd.n && !strcmp(s_cd.stop, s_sv.stop);
+      if (same) { was = s_cd.d[s_cd.cur]; char *c = find(was.routes, ','); if (c) *c = 0; }
       strncpy(s_cd.stop, s_sv.stop, sizeof(s_cd.stop) - 1); s_cd.stop[sizeof(s_cd.stop) - 1] = 0;
       s_cd.dist = td ? (int16_t)td->value->int32 : 0;
       s_cd.live_sys = tv && tv->value->int32 != 0;
+      s_cd.shut = tx != NULL;
+      strncpy(s_cd.alt, tx ? tx->value->cstring : "", sizeof(s_cd.alt) - 1); s_cd.alt[sizeof(s_cd.alt) - 1] = 0;
       take_list(tl ? tl->value->cstring : "");
-      // A flick's answer is a glance, unless a double flick asked for it pinned.
-      if (!quiet) { s_cd.pick[0] = 0; s_cd.pinned = s_pin && s_cd.n; }
-      if (s_cd.n && s_cd.pinned) persist_write_data(STOPCD_KEY, &s_cd, sizeof(s_cd)); else persist_delete(STOPCD_KEY);
+      s_cd.cur = 0;
+      for (int i = 0; same && i < s_cd.n; i++)
+        if (!strcmp(s_cd.d[i].to, was.to) && !strncmp(s_cd.d[i].routes, was.routes, strlen(was.routes))) { s_cd.cur = (uint8_t)i; break; }
+      s_cd_got = time(NULL);
+      if (s_cd.n) cd_keep(); else persist_delete(STOPCD_KEY);
     }
-    if (!quiet) s_pin = false;
-#endif
     if (quiet) { retune_tick(); layer_mark_dirty(s_face); return; }
     s_sv.pending = false;
     s_sv.valid = s_sv.wave;
     // Nothing to show: the face stays as it was, and the seconds in the
     // colon say the flick was heard. Nothing is taken away to say nothing.
-    if (s_sv.valid || s_cd.n) light_enable_interaction();
+    if (s_sv.valid || s_cd.n || s_cd.shut) light_enable_interaction();
     stopview_hold(drain_answer());
     retune_tick();
     layer_mark_dirty(s_face);
@@ -3123,39 +3148,19 @@ static void inbox_received(DictionaryIterator *iter, void *ctx) {
   if ((tp = dict_find(iter, MESSAGE_KEY_WRIST))) {
     s_set.wrist_right = (strcmp(tp->value->cstring, "right") == 0);
   }
-  if ((tp = dict_find(iter, MESSAGE_KEY_OFFSET))) {
-    s_set.offset = (uint8_t)tp->value->int32;
-  }
-  if ((tp = dict_find(iter, MESSAGE_KEY_HEADWAY))) {
-    s_set.headway = (uint8_t)tuple_int(tp);
-  }
-  if ((tp = dict_find(iter, MESSAGE_KEY_BUZZ_AT))) {
-    s_set.buzz = (uint8_t)tuple_int(tp);
-  }
-  if ((tp = dict_find(iter, MESSAGE_KEY_H24))) {
-    s_set.time_fmt = (uint8_t)tuple_int(tp);
-  }
-  if ((tp = dict_find(iter, MESSAGE_KEY_THEME))) {
-    s_set.theme = (uint8_t)tuple_int(tp);
-  }
-  if ((tp = dict_find(iter, MESSAGE_KEY_NIGHT_START))) {
-    s_set.night_start = (uint8_t)tp->value->int32;
-  }
-  if ((tp = dict_find(iter, MESSAGE_KEY_NIGHT_END))) {
-    s_set.night_end = (uint8_t)tp->value->int32;
-  }
+  take_byte(iter, MESSAGE_KEY_OFFSET, &s_set.offset);
+  take_byte(iter, MESSAGE_KEY_HEADWAY, &s_set.headway);
+  take_byte(iter, MESSAGE_KEY_BUZZ_AT, &s_set.buzz);
+  take_byte(iter, MESSAGE_KEY_H24, &s_set.time_fmt);
+  take_byte(iter, MESSAGE_KEY_THEME, &s_set.theme);
+  take_byte(iter, MESSAGE_KEY_NIGHT_START, &s_set.night_start);
+  take_byte(iter, MESSAGE_KEY_NIGHT_END, &s_set.night_end);
   if ((tp = dict_find(iter, MESSAGE_KEY_ACCENT))) {
     s_set.accent = (uint32_t)tp->value->int32 & 0xFFFFFF;
   }
-  if ((tp = dict_find(iter, MESSAGE_KEY_MOD1))) {
-    s_set.mod[0] = (uint8_t)tuple_int(tp);
-  }
-  if ((tp = dict_find(iter, MESSAGE_KEY_MOD2))) {
-    s_set.mod[1] = (uint8_t)tuple_int(tp);
-  }
-  if ((tp = dict_find(iter, MESSAGE_KEY_MOD3))) {
-    s_set.mod[2] = (uint8_t)tuple_int(tp);
-  }
+  take_byte(iter, MESSAGE_KEY_MOD1, &s_set.mod[0]);
+  take_byte(iter, MESSAGE_KEY_MOD2, &s_set.mod[1]);
+  take_byte(iter, MESSAGE_KEY_MOD3, &s_set.mod[2]);
   if ((tp = dict_find(iter, MESSAGE_KEY_MOD_ICONS))) {
     s_set.mod_icons = (uint8_t)tuple_int(tp);
     if (s_set.mod_icons > MOD_ICONS_COLOUR) s_set.mod_icons = MOD_ICONS_ON;
@@ -3172,9 +3177,7 @@ static void inbox_received(DictionaryIterator *iter, void *ctx) {
     s_set.imperial = imperial;
   }
 
-  if ((tp = dict_find(iter, MESSAGE_KEY_TRANSIT))) {
-    s_set.transit = (uint8_t)tuple_int(tp);
-  }
+  take_byte(iter, MESSAGE_KEY_TRANSIT, &s_set.transit);
   if ((tp = dict_find(iter, MESSAGE_KEY_FLICK_ON))) {
     s_set.flick = tp->value->int32 != 0;
   }
@@ -3243,36 +3246,44 @@ static void window_unload(Window *window) {
   layer_destroy(s_face);
 }
 
+static GFont font(uint32_t id) __attribute__((noinline));
+static GFont font(uint32_t id) { return fonts_load_custom_font(resource_get_handle(id)); }
+
 static void init(void) {
   settings_load();
   weather_load();
-#ifdef HAS_STOPCD
   if (persist_get_size(STOPCD_KEY) == (int)sizeof(s_cd)) persist_read_data(STOPCD_KEY, &s_cd, sizeof(s_cd));
-#endif
+  s_cd.shut = false;
   transit_load();
 #ifdef HAS_YARD
   s_yd.out = -1;
   if (persist_exists(YARD_KEY) && persist_get_size(YARD_KEY) == (int)sizeof(s_yd)) persist_read_data(YARD_KEY, &s_yd, sizeof(s_yd));
 #endif
-  s_f_time = fonts_load_custom_font(resource_get_handle(RES_TIME));
-  s_f_count = fonts_load_custom_font(resource_get_handle(RES_COUNT));
-  s_f_mod = fonts_load_custom_font(resource_get_handle(RES_MOD));
-  s_f_label = fonts_load_custom_font(resource_get_handle(RES_LABEL));
-  s_f_date = fonts_load_custom_font(resource_get_handle(RES_DATE));
+  s_f_time = font(RES_TIME);
+  s_f_count = font(RES_COUNT);
+  s_f_mod = font(RES_MOD);
+  s_f_label = font(RES_LABEL);
+  s_f_date = font(RES_DATE);
 #ifdef HAS_WAVE
-  s_f_board = fonts_load_custom_font(resource_get_handle(RES_BOARD));   // the hub's clock times
+  s_f_board = font(RES_BOARD);   // the hub's clock times
 #endif
-  s_f_cap = fonts_load_custom_font(resource_get_handle(RES_CAP));
+  s_f_cap = font(RES_CAP);
+#ifdef LARGE
+  s_f_to = s_f_badge = s_f_date;
+#else
+  s_f_to = font(RES_GOING);
+  s_f_badge = s_f_mod;
+#endif
   s_m_cap = barlow_metrics(measure("B", s_f_cap).h);
-  s_f_bigdate = fonts_load_custom_font(resource_get_handle(RES_BIGDATE));
+  s_f_bigdate = font(RES_BIGDATE);
   // The countdown a size down: under a timeline peek, and for a clock time.
-  s_f_count_s = fonts_load_custom_font(resource_get_handle(RES_COUNT_S));
+  s_f_count_s = font(RES_COUNT_S);
 #ifdef PBL_PLATFORM_APLITE
   // The Classic has no timeline peek, so the peek's smaller time is never
   // drawn; each custom font costs 60 B of its heap.
   s_f_time_p = s_f_time;
 #else
-  s_f_time_p = fonts_load_custom_font(resource_get_handle(RES_TIME_P));
+  s_f_time_p = font(RES_TIME_P);
 #endif
 
   s_window = window_create();
@@ -3300,6 +3311,9 @@ static void deinit(void) {
   fonts_unload_custom_font(s_f_board);
 #endif
   fonts_unload_custom_font(s_f_cap);
+#ifndef LARGE
+  fonts_unload_custom_font(s_f_to);
+#endif
   fonts_unload_custom_font(s_f_bigdate);
   fonts_unload_custom_font(s_f_count_s);
 #ifndef PBL_PLATFORM_APLITE

@@ -28,16 +28,17 @@ FONTS = [
     ('time_38', 38, DIGITS), ('time_53', 53, DIGITS),         # the time under a timeline peek
     ('count_30', 30, '[0-9NOW:-]'), ('count_42', 42, '[0-9NOW:-]'),  # and the flick's M:SS countdown, and the large weather below zero
     ('mod_15', 15, '[0-9.%°KA-Z: -]'), ('mod_21', 21, '[0-9.%°KA-Z: -]'),   # letters and a colon for the stop view's badges and clock times; a minus below zero
-    ('label_11', 11, '[A-Z0-9:.& ]'), ('label_15', 15, '[A-Z0-9:.& ]'),   # the point in a distance; & for stop names
-    ('date_12', 12, '[A-Z0-9: ]'), ('date_17', 17, '[A-Z0-9: ]'),   # a colon for the board's clock times
-    ('date_18', 18, '[A-Z0-9 ]'), ('date_25', 25, '[A-Z0-9 ]'),   # the idle face's larger date
+    ('label_11', 11, "[A-Z0-9:.&,' -]"), ('label_15', 15, "[A-Z0-9:.&,' -]"),   # the point in a distance; & for stop names
+    ('date_12', 12, '[A-Z0-9: ]'), ('date_17', 17, "[A-Z0-9:.&,' -]"),   # a colon for the board's clock times
+    ('date_18', 18, '[A-Z0-9: ]'), ('date_25', 25, '[A-Z0-9: ]'),   # the idle face's larger date, and TOMORROW over 6:21 AM
+    ('going_13', 13, "[A-Z0-9:.&,' -]"),   # where a bus is going, on the 144px watches: two-pixel strokes, which one bit needs
     ('cap_12', 12, '[A-Z0-9%°&.: ]'),   # emery's captions, still rasterised; the 144px caption font is drawn by hand, see below
     ('board_12', 12, '[0-9:AP]', 'semi'), ('board_17', 17, '[0-9:AP]', 'semi'),   # the board's clock times, semi-condensed
 ]
 import json as _json, pfo
 for spec in FONTS:
     name, height, regex = spec[:3]
-    f = Font(SEMI if len(spec) > 3 else TTF, height, MAX_GLYPHS, 512 if name.endswith(('_83', '_61', '_21', '_15', '_17', '_12', '_25', '_67', '_42', '_53')) and name not in ('mod_15',) else 256, False)
+    f = Font(SEMI if len(spec) > 3 else TTF, height, MAX_GLYPHS, 512 if name.endswith(('_83', '_61', '_21', '_15', '_17', '_12', '_13', '_25', '_67', '_42', '_53')) and name not in ('mod_15',) else 256, False)
     f.set_regex_filter(regex)
     f.build_tables()
     data = f.bitstring()

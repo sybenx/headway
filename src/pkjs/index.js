@@ -210,6 +210,37 @@ function around(list, nowMin) {
   return out;
 }
 
+// Who leaves on each of the hub's minutes, over the countdown: ROUTES 1-15,
+// or ROUTES 1-9, 12, 15 on the hour, when the 11 stays in. A run is a run of
+// the routes that leave together at all that day, so 1-15 doesn't promise a
+// 4. The watch holds two such lines; which says the one each minute takes, 9
+// for none.
+var ROUTES_FIT = 20;
+function runs(list, all) {
+  var at = list.map(function (r) { return all.indexOf(r); }), out = [];
+  for (var i = 0; i < list.length;) {
+    var j = i;
+    while (j + 1 < list.length && at[j + 1] === at[j] + 1) j++;
+    if (j - i >= 2) out.push(list[i] + '-' + list[j]);
+    else for (var k = i; k <= j; k++) out.push(list[k]);
+    i = j + 1;
+  }
+  return out.join(', ');
+}
+function whoLeaves(day, minutes) {
+  var lines = [], which = minutes.map(function (m) {
+    var list = day.who && day.who[m];
+    if (!list || !list.length) return 9;
+    var t = runs(list, day.all), full = (list.length > 1 ? 'ROUTES ' : 'ROUTE ') + t;
+    var line = full.length <= ROUTES_FIT ? full : t.length <= ROUTES_FIT ? t : '';
+    if (!line) return 9;
+    if (lines.indexOf(line) < 0) lines.push(line);
+    return lines.indexOf(line) < 2 ? lines.indexOf(line) : 9;
+  });
+  while (which.length < H_MAX) which.push(9);
+  return { text: lines.slice(0, 2).join('\n'), which: which };
+}
+
 function packMinutes(list, n) {
   var bytes = [];
   for (var i = 0; i < (n || TR_MAX); i++) {
@@ -226,6 +257,8 @@ function transitMsg(st) {
     TR_G: packMinutes(st.g),
     TR_B: packMinutes(st.b),
     TR_H: packMinutes(st.h || [], H_MAX),
+    TR_L: (st.labels || { text: '' }).text,
+    TR_LI: (st.labels || { which: [0] }).which,
     TR_AT: Math.floor(Date.now() / 1000),
     TR_KM: st.km || 0,
     TR_NEAR: st.near ? 1 : 0,
@@ -282,10 +315,10 @@ function transitState(lat, lon) {
   // first riders are standing there.
   var inHours = !!day && nowMin >= day.hours[0] - 15 && nowMin <= day.hours[1];
   var active = d <= radius && inHours;
-  var routes = sys.routes;
+  var routes = sys.routes, leaving = active ? around(day.pulse || [], nowMin) : [];
   return {
     area: 1, state: active ? 1 : 0, near: d <= NEAR_HUB,
-    h: active ? around(day.pulse || [], nowMin) : [],
+    h: leaving, labels: active ? whoLeaves(day, leaving) : null,
     g: active ? upcoming(day.dep[routes[0]] || [], nowMin) : [],
     b: active ? upcoming(day.dep[routes[1]] || [], nowMin) : [],
     why: sys.agency + ' ' + Math.round(d) + 'm from the hub, ' + (active ? 'at it' : 'away'),
@@ -346,15 +379,16 @@ function look(force, fresh) {
   if (!force && since < LOOK_EVERY) return;
   hubPrep();   // the hub's timetable, fetched without a fix and wherever the wearer is
   var wx = weatherWanted();
-  if (!wx && !transitWants) return;
+  if (!wx && !transitWants && !counting()) return;
+  if (lastSys) getAlerts(lastSys, null);
   navigator.geolocation.getCurrentPosition(function (pos) {
     var lat = pos.coords.latitude, lon = pos.coords.longitude;
     sawFix(lat, lon);
     tellYardWindow();
     // A countdown whose stop is well behind the wearer now ends.
-    if (cdStop && metres(lat, lon, cdStop.lat, cdStop.lon) > Math.max(CD_GONE, pos.coords.accuracy || 0)) {
+    if (cdStop && metres(lat, lon, cdStop.lat, cdStop.lon) > Math.max(cdStop.d + CD_GONE, pos.coords.accuracy || 0)) {
       console.log('headway: gone from the countdown\'s stop');
-      cdStop = null;
+      countAt(null);
       Pebble.sendAppMessage({ CD_END: 1 });
     }
     if (wx) weatherAt(pos, false);
@@ -401,12 +435,12 @@ function remember(key, data, v) {
 var KEPT_MAX = 150;
 function useKept(key) {
   try {
-    var list = JSON.parse(localStorage.getItem('hw2-kept')) || [], at = list.indexOf(key);
+    var list = JSON.parse(localStorage.getItem('hw3-kept')) || [], at = list.indexOf(key);
     if (at === list.length - 1 && at >= 0) return;
     if (at >= 0) list.splice(at, 1);
     list.push(key);
     while (list.length > KEPT_MAX) localStorage.removeItem(list.shift());
-    localStorage.setItem('hw2-kept', JSON.stringify(list));
+    localStorage.setItem('hw3-kept', JSON.stringify(list));
   } catch (e) { /* kept as it is */ }
 }
 // A kept stop file that answers for this index as it stands.
@@ -433,17 +467,14 @@ function fetchJSON(url, cb) {
   req.send();
 }
 // The index: the kept one while it's a day old at most, else the network's,
-// else the kept one however old. cb(index, old): old when that last is more
-// than INDEX_OLD past its fetch, so the answer can say its timetable may
-// have changed since. fresh: the network's whatever the kept one's age, for a
-// stop file newer than the kept index.
-var INDEX_OLD = 3 * 24 * 60 * 60 * 1000;
+// else the kept one however old. fresh: the network's whatever the kept
+// one's age, for a stop file newer than the kept index.
 function getIndex(sys, cb, fresh) {
-  var key = 'hw2-stops-' + sys.agency.toLowerCase(), entry = kept(key);
-  if (!fresh && entry && Date.now() - entry.at < INDEX_TTL) return cb(entry.data, false);
+  var key = 'hw3-stops-' + sys.agency.toLowerCase(), entry = kept(key);
+  if (!fresh && entry && Date.now() - entry.at < INDEX_TTL) return cb(entry.data);
   fetchJSON(sys.data + 'stops.json', function (d) {
-    if (d && d.stops) { remember(key, d); return cb(d, false); }
-    cb(entry ? entry.data : null, !!entry && Date.now() - entry.at > INDEX_OLD);
+    if (d && d.stops) { remember(key, d); return cb(d); }
+    cb(entry ? entry.data : null);
   });
 }
 // A stop's file: the kept one when it answers for this index, else the
@@ -451,7 +482,7 @@ function getIndex(sys, cb, fresh) {
 // however old. A file says which cut it is from (v) and is kept as that, so
 // one newer than the index never passes for the index's own.
 function getStop(sys, index, id, cb) {
-  var key = 'hw2-stop-' + sys.agency.toLowerCase() + '-' + id, entry = kept(key);
+  var key = 'hw3-stop-' + sys.agency.toLowerCase() + '-' + id, entry = kept(key);
   if (stopKept(entry, index)) { useKept(key); return cb(entry.data); }
   fetchJSON(sys.data + 'stops/' + id + '.json', function (d) {
     if (d) { remember(key, d, d.v || index.v); useKept(key); return cb(d); }
@@ -475,7 +506,7 @@ function keepNear(sys, lat, lon) {
       .filter(function (st) { return st.d <= KEEP_NEAR; })
       .sort(function (a, b) { return a.d - b.d; })
       .slice(0, KEEP_MAX)
-      .filter(function (st) { return !stopKept(kept('hw2-stop-' + tag + '-' + st.id), index); });
+      .filter(function (st) { return !stopKept(kept('hw3-stop-' + tag + '-' + st.id), index); });
     if (todo.length) console.log('headway: keeping ' + todo.length + ' stops nearby');
     (function next() {
       var st = todo.shift();
@@ -517,13 +548,13 @@ function pulseOf(byRoute) {
 // from another cut of the timetable, null on a day with no buses at the hub.
 function hubDay(sys, date) {
   if (!sys.hub || !sys.data) return undefined;
-  var tag = sys.agency.toLowerCase(), entry = kept('hw2-stops-' + tag), index = entry && entry.data;
+  var tag = sys.agency.toLowerCase(), entry = kept('hw3-stops-' + tag), index = entry && entry.data;
   if (!index || !index.stops || !index.services) return undefined;
   var memo = tag + '|' + index.v + '|' + ymd(date);
   if (hubMemo[memo] !== undefined) return hubMemo[memo];
   var ids = hubIds(sys, index), rows = [];
   for (var i = 0; i < ids.length; i++) {
-    var file = kept('hw2-stop-' + tag + '-' + ids[i]);
+    var file = kept('hw3-stop-' + tag + '-' + ids[i]);
     if (!index.v || !stopKept(file, index)) return undefined;
     rows = rows.concat(file.data.deps || []);
   }
@@ -536,7 +567,13 @@ function hubDay(sys, date) {
     var to = loops.indexOf(row[1]) >= 0 ? own : others;
     (to[row[1]] = to[row[1]] || {})[m] = true;
   });
-  var day = { pulse: pulseOf(others), dep: {} }, every = day.pulse;
+  var day = { pulse: pulseOf(others), dep: {}, who: {}, all: [] }, every = day.pulse;
+  Object.keys(others).sort(byRoute).forEach(function (r) {
+    var stem = routeStem(r), ms = minutesOf(others[r]).filter(function (m) { return day.pulse.indexOf(m) >= 0; });
+    if (2 * ms.length < minutesOf(others[r]).length || day.all.indexOf(stem) >= 0) return;   // the 16 keeps its own time
+    day.all.push(stem);
+    ms.forEach(function (m) { (day.who[m] = day.who[m] || []).push(stem); });
+  });
   loops.forEach(function (r) { day.dep[r] = minutesOf(own[r]); every = every.concat(day.dep[r]); });
   day.hours = every.length ? [Math.min.apply(null, every), Math.max.apply(null, every)] : null;
   return (hubMemo[memo] = day.hours ? day : null);
@@ -554,7 +591,7 @@ function hubPrep() {
     getIndex(sys, function (index) {
       if (!index || !index.stops) return nextSys();
       var tag = sys.agency.toLowerCase(), newer = false;
-      var todo = hubIds(sys, index).filter(function (id) { return !stopKept(kept('hw2-stop-' + tag + '-' + id), index); });
+      var todo = hubIds(sys, index).filter(function (id) { return !stopKept(kept('hw3-stop-' + tag + '-' + id), index); });
       if (todo.length) console.log('headway: keeping the hub\'s ' + todo.length + ' stops');
       (function next() {
         var id = todo.shift();
@@ -565,16 +602,75 @@ function hubPrep() {
   })();
 }
 
-// A direction word that fits the board's second column: the compass word
-// when the headsign has one, else as many of its words as fit in eight, or
-// its first eight letters when the first word alone is longer.
-function dirWord(head) {
-  head = plain(head);   // HYRUM, not HYRUM,: the fonts have no comma
-  var m = /\b(NORTH|SOUTH|EAST|WEST|IN|OUT)BOUND\b/.exec(head || '');
-  if (m) return m[1].length <= 2 ? m[1] + 'BOUND' : m[1];
-  var words = (head || '').trim().split(/\s+/), out = '';
-  for (var i = 0; i < words.length && (out ? out.length + 1 : 0) + words[i].length <= 8; i++) out += (out ? ' ' : '') + words[i];
-  return out || (head || '').trim().slice(0, 8);
+// Where a bus is going, in the letters the watch has and the room it has:
+// whole words, as many as fit.
+var TO_MAX = 17;
+function goingTo(text) {
+  text = plain(text, true);
+  if (text.length <= TO_MAX) return text;
+  var at = text.slice(0, TO_MAX + 1).lastIndexOf(' ');
+  return text.slice(0, at > 0 ? at : TO_MAX);
+}
+
+// ---- closed stops, from the agency's own alerts. Read with each look and
+// each flick and kept, so a flick at a closed stop is answered from what's
+// known already; no location goes with it. Only an alert that names the stop
+// and says a stop is closed counts: a detour's alert names the stops it
+// touches, and most of those still have a bus.
+var ALERTS_TTL = 10 * 60 * 1000, ALERTS_OLD = 24 * 60 * 60 * 1000;
+var SHUT = /\bstops?\b[^.!]*\bclosed\b|\bclosed stops?\b|\bstops?\b[^.!]*\b(not (be )?(served|serviced)|no service)\b/i;
+var OPEN_AGAIN = /\b(no longer|not) closed\b|\b(re-?opened|open again)\b/i;
+function utf8(b, from, to) {
+  var out = '';
+  for (var i = from; i < to; i++) out += String.fromCharCode(b[i]);
+  try { return decodeURIComponent(escape(out)); } catch (e) { return out; }
+}
+// [[stop id, from, until]], epoch seconds, until 0 for open-ended.
+function readAlerts(b) {
+  var out = [];
+  walkPb(b, 0, b.length, function (f, wt, s, e) {
+    if (f !== 2 || wt !== 2) return;
+    walkPb(b, s, e, function (g, w, s2, e2) {
+      if (g !== 5 || w !== 2) return;   // the entity's alert
+      var when = [], stops = [], words = '', effect = 0;
+      walkPb(b, s2, e2, function (h, w3, s3, e3) {
+        if (h === 1 && w3 === 2) {
+          var p = [0, 0];
+          walkPb(b, s3, e3, function (k, w4, v) { if (w4 === 0 && (k === 1 || k === 2)) p[k - 1] = v; });
+          when.push(p);
+        } else if (h === 5 && w3 === 2) walkPb(b, s3, e3, function (k, w4, s4, e4) { if (k === 5 && w4 === 2) stops.push(utf8(b, s4, e4)); });
+        else if ((h === 6 || h === 7) && w3 === 0) { if (h === 7) effect = s3; }
+        else if ((h === 10 || h === 11) && w3 === 2) walkPb(b, s3, e3, function (k, w4, s4, e4) {
+          if (k === 1 && w4 === 2) walkPb(b, s4, e4, function (m, w5, s5, e5) { if (m === 1 && w5 === 2) words += utf8(b, s5, e5) + '. '; });
+        });
+      });
+      if (!stops.length || OPEN_AGAIN.test(words) || !(effect === 1 || SHUT.test(words))) return;
+      (when.length ? when : [[0, 0]]).forEach(function (p) { stops.forEach(function (id) { out.push([id, p[0], p[1]]); }); });
+    });
+  });
+  return out;
+}
+var alertsAsked = 0;
+// cb, when given, is called once if the list has changed.
+function getAlerts(sys, cb) {
+  if (!sys.alerts) return;
+  var key = 'hw3-shut-' + sys.agency.toLowerCase(), entry = kept(key);
+  if ((entry && Date.now() - entry.at < ALERTS_TTL) || Date.now() - alertsAsked < 60 * 1000) return;
+  alertsAsked = Date.now();
+  askLive(sys.alerts, true, function (buf) {
+    if (!buf) return;
+    try {
+      var list = readAlerts(new Uint8Array(buf.buffer || buf));
+      remember(key, list);
+      if (cb && JSON.stringify(list) !== JSON.stringify(entry ? entry.data : [])) cb();
+    } catch (e) { console.log('headway: alerts unread'); }
+  });
+}
+function shutNow(sys) {
+  var entry = sys.alerts && kept('hw3-shut-' + sys.agency.toLowerCase()), now = Date.now() / 1000, out = {};
+  if (!entry || Date.now() - entry.at > ALERTS_OLD) return out;
+  (entry.data || []).forEach(function (a) { if (a[1] <= now && (!a[2] || now < a[2])) out[a[0]] = true; });
+  return out;
 }
 
 // Live predictions, when the system names a relay for them. Only ever an
@@ -709,8 +805,6 @@ function activeServices(services, d) {
 // its own clock style, 12-hour with A or P, or 24-hour.
 
 // The watch keeps 23 characters of a stop's name; cut at a word, never in one.
-// Names go through plain() first: the nightly data keeps the agency's '/' and
-// '-', which basalt's hand-drawn caption font has no letters for.
 function fitName(name) {
   name = plain(name, true);
   if (name.length <= 23) return name;
@@ -745,30 +839,48 @@ function sendAnswer(msg) {
   lastAnswer = key;
   Pebble.sendAppMessage(withTransit(msg));
 }
-// The stop's list: the stop, how far (0 at it), and its next departures,
-// CD_MAX at most, a line each: route|epoch seconds|colour|live|headsign. The watch
-// counts down to the first not yet gone, moves on as each goes, and steps
-// through the routes on a second flick. The nearest stop's departures come
-// first, by time, then those of the stops the fix's accuracy adds: the
-// countdown is for the stop you're at, not one across the park with a sooner
-// bus.
-var CD_MAX = 7;
-// Where the countdown's stop is, for the half-hourly look to end it once the
-// wearer has gone; null with none running.
-var cdStop = null, CD_GONE = 400;
+// The stop's list: the stop, how far (0 at it), and what leaves it, a line for
+// each place its buses go, CD_MAX at most: epoch seconds|flags|where it's
+// going|route:colour,route:colour. Routes leaving for one place on the same
+// minute share a line. The nearest stop's come first, by time, then those of
+// the stops the fix's accuracy adds: the countdown is for the stop you're
+// at, not one across the park with a sooner bus. The watch counts to the
+// first and a flick steps to the next.
+var CD_MAX = 5, FLAG_TIMETABLE = 1, FLAG_LAST = 2, NOTE_SOON = 30 * 60;
+// Where the countdown's stop is, for a look to end it once the wearer has
+// gone, and until when; null with none running. Kept across this script's
+// restarts, as the watch keeps the countdown.
+var cdStop = null, CD_GONE = 250;
+function countAt(stop) {
+  cdStop = stop;
+  try {
+    if (stop) localStorage.setItem('hw-cd', JSON.stringify(stop)); else localStorage.removeItem('hw-cd');
+  } catch (e) { /* this run's memory will do */ }
+}
+function counting() { return !!cdStop && Date.now() / 1000 < cdStop.until; }
 // How near a stop must be to count down to it: a flick further from every
 // stop than this shows only its seconds. The wearer's to set.
 var CD_RANGE_DEFAULT = 400;
 function cdRange() { return Number(settings().CD_RANGE) || CD_RANGE_DEFAULT; }
-function departures(deps, colour) {
-  var out = [], seen = {};
+// today: these are today's, so the last for a place is the day's last.
+// timetable: live times were asked for and are in, so a bus soon without one
+// goes by the timetable alone, and says so.
+function departures(deps, colour, today, timetable) {
+  var rows = [], seen = {}, lastTo = {}, now = Date.now() / 1000;
+  deps.forEach(function (d) { if (d.near) lastTo[d.to] = Math.max(lastTo[d.to] || 0, d.at); });
   deps.filter(function (d) { return d.near; }).concat(deps.filter(function (d) { return !d.near; })).forEach(function (d) {
-    var key = d.route + '|' + d.at;
-    if (out.length >= CD_MAX || seen[key]) return;
+    var route = /^\d+ [AP]M$/.test(d.route) ? routeStem(d.route) : d.route.replace(/[|:,]/g, '').slice(0, 7), key = route + '|' + d.to;
+    if (seen[key]) return;
     seen[key] = true;
-    out.push([d.route.slice(0, 7), d.at, colour(d.route) & 0xFFFFFF, d.live ? 1 : 0, dirWord(d.head).slice(0, 9)].join('|'));
+    var with_ = rows.filter(function (r) { return r.at === d.at && r.to === d.to && r.near === d.near && r.routes.length < 3 && r.len + route.length < 11; })[0];
+    if (with_) { with_.len += route.length + 1; with_.live = with_.live && d.live; with_.routes.push(route + ':' + (colour(d.route) & 0xFFFFFF)); return; }
+    if (rows.length === CD_MAX) return;
+    rows.push({ at: d.at, to: d.to, near: d.near, live: d.live, len: route.length, routes: [route + ':' + (colour(d.route) & 0xFFFFFF)] });
   });
-  return out;
+  return rows.map(function (r) {
+    var flags = (timetable && !r.live && r.at - now < NOTE_SOON ? FLAG_TIMETABLE : 0) | (today && r.near && r.to && r.at === lastTo[r.to] ? FLAG_LAST : 0);
+    return [r.at, flags, r.to, r.routes.join(',')].join('|');
+  });
 }
 // A timetable's minute as the moment it names. GTFS counts a day's times from
 // noon less twelve hours, not from midnight: the same thing on most days, but
@@ -786,10 +898,19 @@ function clockMinute(at, date) {
 }
 // quiet: the watch asked again near the end, not a flick; nothing lights.
 function sendList(name, dist, list, liveSys, at, quiet) {
-  console.log('headway: ' + (name || '(none)') + ' ' + Math.round(dist) + ' m, ' + list.length + ' departures' + (quiet ? ' (again)' : ''));
+  console.log('headway: ' + (name || '(none)') + ' ' + Math.round(dist) + ' m, ' + list.length + ' lines' + (quiet ? ' (again)' : ''));
   var msg = { SV_STOP: fitName(name), SV_DIST: Math.round(dist), SV_N: list.length, SV_MODE: 0, SV_LIST: list.join('\n'), SV_LIVE: liveSys ? 1 : 0 };
   if (quiet) msg.SV_QUIET = 1;
-  cdStop = list.length && at ? at : null;
+  countAt(list.length && at ? { lat: at.lat, lon: at.lon, d: at.d, until: Date.now() / 1000 + 90 * 60 } : null);
+  sendAnswer(msg);
+}
+// The stop is closed: said in the bus's place, with the next open stop on
+// the same route and how far that is, where there is one.
+function sendShut(name, next, quiet) {
+  console.log('headway: ' + name + ' closed, try ' + (next ? next.name : 'nothing'));
+  var msg = { SV_STOP: fitName(name), SV_N: 0, SV_MODE: 0, SV_SHUT: next ? fitName(next.name) : '', SV_DIST: next ? Math.round(next.d) : 0 };
+  if (quiet) msg.SV_QUIET = 1;
+  countAt(null);
   sendAnswer(msg);
 }
 // Nothing to answer: the countdown ends, unless the phone simply got no fix
@@ -797,7 +918,7 @@ function sendList(name, dist, list, liveSys, at, quiet) {
 // nothing.
 function sendNothing(keep, quiet) {
   console.log('headway: ' + (keep ? 'nothing new; the last answer stands' : 'nothing to answer') + (quiet ? ' (again)' : ''));
-  if (!keep) cdStop = null;
+  if (!keep) countAt(null);
   var msg = keep ? { SV_N: 0, SV_KEEP: 1 } : { SV_N: 0 };
   if (quiet) msg.SV_QUIET = 1;
   sendAnswer(msg);
@@ -946,7 +1067,7 @@ function tripsSoon(stops, services, now, nowMin) {
 }
 
 // A flick's answer from its departures, whoever's timetable they come
-// from: deps by time, each {at (epoch seconds), t, route, head, live, near,
+// from: deps by time, each {at (epoch seconds), t, route, to, live, near,
 // sid}; best the nearest stop; liveSys whether the system has live times;
 // quiet for a re-check the watch asked for.
 function answerStop(o) {
@@ -956,9 +1077,9 @@ function answerStop(o) {
     console.log('headway: nearest stop ' + Math.round(o.best.d) + ' m off, past the range of ' + cdRange());
     return sendNothing(false, o.quiet);
   }
-  var list = departures(o.deps, o.colour);
+  var list = departures(o.deps, o.colour, o.today, o.timetable);
   if (!list.length) return sendNothing(false, o.quiet);
-  sendList(o.title, dist, list, o.liveSys, { lat: o.best.lat, lon: o.best.lon }, o.quiet);
+  sendList(o.title, dist, list, o.liveSys, o.best, o.quiet);
 }
 
 // ---- Transitous: a flick anywhere, for those who turn it on
@@ -1008,9 +1129,10 @@ function plain(text, keep) {
   try { t = t.normalize('NFD').replace(/[\u0300-\u036f]/g, ''); } catch (e) {}
   t = t.replace(/\u00df/g, 'SS').replace(/\u00c6/g, 'AE').replace(/\u00d8/g, 'O').replace(/\u0152/g, 'OE')
     .replace(/\u0141/g, 'L').replace(/\u0110/g, 'D').replace(/\u00de/g, 'TH').replace(/\u0131/g, 'I');
-  t = t.replace(/['\u2019]/g, '');   // MCDONALDS, not MCDONALD S
+  t = t.replace(/\u2019/g, "'");
+  if (!keep) t = t.replace(/'/g, '');   // MCDONALDS, not MCDONALD S
   if (keep) t = t.replace(/\s*[\/+]\s*/g, ' & ');
-  return t.replace(keep ? /[^A-Z0-9&.: ]+/g : /[^A-Z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return t.replace(keep ? /[^A-Z0-9&.:', -]+/g : /[^A-Z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
 }
 // A route's badge: its short name, else the first word of its long one.
 function anyRoute(st) {
@@ -1039,7 +1161,7 @@ function flickAnywhere(pos) {
         if (!colours[route]) colours[route] = parseInt(st.routeColor || '888888', 16) || 0x888888;
         var at = new Date(p.departure || p.scheduledDeparture).getTime();
         if (isNaN(at)) return;
-        all.push({ ms: at, route: route, head: plain(st.headsign, true), live: !!st.realTime, sid: p.stopId });
+        all.push({ ms: at, route: route, to: goingTo(st.headsign), live: !!st.realTime, sid: p.stopId });
       });
     }
     function answer() {
@@ -1070,7 +1192,7 @@ function flickAnywhere(pos) {
       all.forEach(function (d) {
         var at = Math.floor(d.ms / 60000) * 60;
         if (!group[d.sid] || at < fromAt || ymd(new Date(d.ms)) !== day) return;
-        deps.push({ at: at, route: d.route, head: d.head, live: d.live, near: !!near[d.sid], sid: d.sid });
+        deps.push({ at: at, route: d.route, to: d.to, live: d.live, near: !!near[d.sid], sid: d.sid });
       });
       if (!deps.length) return sendNothing(false);
       deps.sort(function (a, b) { return a.at - b.at || (a.route < b.route ? -1 : a.route > b.route ? 1 : 0); });
@@ -1112,7 +1234,7 @@ function onFlick() {
 // Where the system has live times, the watch asks again at five minutes and
 // at one: the same stops from the last flick's fix, nothing lit, no new fix.
 function onCdCheck() {
-  if (!lastFix || !cdStop) return;
+  if (!lastFix || !counting()) return;
   lastAnswer = null;
   answerAt(lastFix, true);
 }
@@ -1125,7 +1247,7 @@ function answerAt(pos, quiet, again) {
     // wearer has turned it on; never by default.
     var elsewhere = function () { return !quiet && anywhere() ? flickAnywhere(pos) : sendNothing(quiet, quiet); };
     if (!sys || !sys.data) return elsewhere();
-    getIndex(sys, function (index, old) {
+    getIndex(sys, function (index) {
       if (!index) return sendNothing(true, quiet);
       Object.keys(index.routes || {}).forEach(function (r, i) { routeRank[r] = i; });
       var ranked = index.stops.map(function (st) {
@@ -1166,13 +1288,13 @@ function answerAt(pos, quiet, again) {
       });
       var now = new Date(), nowMin = now.getHours() * 60 + now.getMinutes();
       var nowAt = Math.floor(now.getTime() / 60000) * 60;   // this minute, in epoch seconds
-      var byFeed = sys.liveBy === 'feed', feed = null, live = null;
+      var byFeed = sys.liveBy === 'feed', feed = null, live = null, liveIn = !sys.live;
       var left = group.length, name = atHub ? sys.hub.name : '', stops = [], dropped = false;
       // The live answer is asked for alongside the schedule. The schedule
       // never waits on it: the timetable goes to the watch as soon as the
       // stop files are in, and a live answer that comes inside LIVE_WAIT
       // redraws it, if it changes anything.
-      var gotLive = function () { if (!left && !dropped && (feed || live)) answer(); };
+      var gotLive = function () { liveIn = true; if (!left && !dropped) answer(); };
       if (byFeed) askLive(sys.live, true, function (buf) { feed = buf; gotLive(); });
       else getLive(sys, group.map(function (st) { return st.id; }), function (l) { live = l; gotLive(); });
       group.forEach(function (st) {
@@ -1197,15 +1319,33 @@ function answerAt(pos, quiet, again) {
           answer();
         }, true);
       }
+      // An alert new since the last look: the stop may be closed after all.
+      getAlerts(sys, function () { if (!left && !dropped) answer(); });
       // Once the answer and its live word are in, the stops around are kept
       // for the next flick.
       if (!quiet) setTimeout(function () { keepNear(sys, lat, lon); }, LIVE_WAIT + 1000);
+      // With a countdown up already, the timetable alone would jump it back
+      // from the live time it has: it waits for the live word, and where the
+      // watch only asked again and none comes, the countdown stands.
+      var running = counting();
       function answer() {
+        if (running && !liveIn) return;
+        if (quiet && sys.live && !feed && !live) return sendNothing(true, true);
         if (byFeed && feed && !live) live = readFeed(feed, tripsSoon(stops, index.services, now, nowMin));
         // Today's remaining departures; when there are none, the first
         // day ahead with any — tomorrow, or Monday after a Saturday —
         // so the answer is the next bus, whenever that is.
-        var deps = [], dayWord = '';
+        var deps = [], dayWord = '', shut = atHub ? {} : shutNow(sys);
+        var open = stops.filter(function (stop) { return !shut[stop.id]; });
+        // Every stop here closed, the nearest and its twin: say so.
+        if (shut[best.id] && !open.some(function (stop) { return near[stop.id]; })) {
+          var mine = stops.filter(function (stop) { return stop.id === best.id; })[0], next = null;
+          ((mine && mine.next) || []).forEach(function (n) {
+            var d = metres(lat, lon, n[3], n[4]);
+            if (!shut[n[1]] && (!next || d < next.d)) next = { name: n[2], d: d };
+          });
+          return sendShut(name, next, quiet);
+        }
         for (var ahead = 0; ahead < 8 && !deps.length; ahead++) {
           var date = new Date(now.getFullYear(), now.getMonth(), now.getDate() + ahead);
           // A day's buses are its own services' departures, and the ones the
@@ -1215,7 +1355,7 @@ function answerAt(pos, quiet, again) {
           var onDay = activeServices(index.services, date);
           var onEve = activeServices(index.services, new Date(date.getFullYear(), date.getMonth(), date.getDate() - 1));
           var from = ahead ? 0 : nowAt - 60;
-          stops.forEach(function (stop) {
+          open.forEach(function (stop) {
             (stop.deps || []).forEach(function (row) {
               var m = depMinute(row, onDay, onEve);
               if (m < 0) return;
@@ -1255,16 +1395,13 @@ function answerAt(pos, quiet, again) {
                 var boarding = past > 30000 && past < ((sys.routes || []).indexOf(dep[1]) >= 0 ? 600000 : 1800000) ? nowAt : -1;
                 t = atHub ? Math.max(t, p, boarding) : p; isLive = true;
               }
-              if (t >= from) deps.push({ at: t, t: clockMinute(t, date), route: dep[1], head: dep[2], live: isLive, near: !!near[stop.id], sid: stop.id });
+              if (t >= from) deps.push({ at: t, t: clockMinute(t, date), route: dep[1], to: goingTo(row[6]), live: isLive, near: !!near[stop.id], sid: stop.id });
             });
           });
           if (deps.length && ahead) dayWord = ahead === 1 ? 'TOMORROW' : ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'][date.getDay()];
         }
         // Ties in route order, never in whichever file happened to load first.
         deps.sort(function (a, b) { return a.at - b.at || byRoute(a.route, b.route); });
-        // A timetable kept from days ago, with no network to check it, says so
-        // first: the stop's name keeps its first words however it's cut.
-        var title = old && name ? 'OLD ' + name : name;
         // At the hub the countdown is the hub's already; a flick there asks
         // the one thing it can't say, which buses are in, and with no live
         // word says nothing. Either way a stop's countdown ends there.
@@ -1274,22 +1411,24 @@ function answerAt(pos, quiet, again) {
           var inNow = routesIn(group, live, stops);
           if (!inNow) return sendNothing(false);
           // onDay: the services of the day these departures are from.
-          return sendWaves(title, hubChips(deps, dayWord, index, stops, inNow, sys.routes, onDay));
+          return sendWaves(name, hubChips(deps, dayWord, index, stops, inNow, sys.routes, onDay));
         }
-        answerStop({ deps: deps, title: title, best: best, reach: reach,
-          liveSys: !!sys.live, quiet: quiet, colour: function (r) { return routeColour(index, r); } });
+        answerStop({ deps: deps, title: name, best: best, reach: reach,
+          today: !dayWord, timetable: !!sys.live && liveIn, liveSys: !!sys.live, quiet: quiet, colour: function (r) { return routeColour(index, r); } });
       }
     });
 }
 
-// The watch asks for a look as the wearer walks near a hub; the phone takes
-// it only while the hub's buses run.
+// The watch asks for a look as the wearer walks near a hub, which the phone
+// takes only while the hub's buses run, or with a stop's countdown up, which
+// ends once they've left the stop.
 function onLook() {
-  if (hubMode() === MODE_OFF || !(lastSys && lastSys.hub && hubRunning(lastSys))) return;
+  var cd = counting();
+  if (!cd && (hubMode() === MODE_OFF || !(lastSys && lastSys.hub && hubRunning(lastSys)))) return;
   if (Date.now() - lastLook < 60 * 1000) return;
-  console.log('headway: look (walking near the hub)');
+  console.log('headway: look (' + (cd ? 'walking with a countdown' : 'walking near the hub') + ')');
   lastLook = 0;
-  look(false, lastHubM <= FRESH_NEAR);
+  look(false, cd || lastHubM <= FRESH_NEAR);
 }
 
 Pebble.addEventListener('appmessage', function (e) {
@@ -1443,3 +1582,4 @@ setInterval(function () { yardTick(false); }, 60 * 1000);
 
 // Last, once everything it sets is declared: where the last look found the wearer.
 restoreFix();
+try { cdStop = JSON.parse(localStorage.getItem('hw-cd')); } catch (e) { /* none kept */ }
