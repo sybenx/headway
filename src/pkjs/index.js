@@ -183,8 +183,7 @@ function dayTable(sys, d) {
 
 // The next departures of a route from a minute of the day, as minutes.
 // The next departures, and the one just gone if it was due in the last ten
-// minutes: a late bus may still be at its bay, and the watch shows its time
-// beside the next one's so the two can be told apart.
+// minutes: its bus may still be at its bay, late, and the watch asks (onLate).
 var BOARD_WAIT = 10;
 function upcoming(list, nowMin) {
   var out = [], prev = -1;
@@ -1421,6 +1420,47 @@ function answerAt(pos, quiet, again) {
     });
 }
 
+// At the hub, just after a loop was due out: is its bus still at the bay?
+// The watch asks each minute. A bus is that departure's own by its trip, and
+// in by a fresh position. No live word says nothing, and the watch goes back
+// to the next departure by itself.
+var lateTold = false;
+function onLate() {
+  var sys = lastSys;
+  if (!sys || !sys.hub || !sys.live) return;
+  getIndex(sys, function (index) {
+    if (!index || !index.stops) return;
+    var tag = sys.agency.toLowerCase(), now = new Date(), nowMin = now.getHours() * 60 + now.getMinutes();
+    var onDay = activeServices(index.services, now), due = [], ids = [];
+    var onEve = activeServices(index.services, new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1));
+    hubIds(sys, index).forEach(function (id) {
+      var file = kept('hw3-stop-' + tag + '-' + id);
+      if (!stopKept(file, index)) return;
+      var st = index.stops.filter(function (x) { return x[0] === id; })[0];
+      (file.data.deps || []).forEach(function (row) {
+        var loop = (sys.routes || []).indexOf(row[1]), m = depMinute(row, onDay, onEve);
+        if (loop < 0 || loop > 1 || m < 0 || !row[3] || nowMin - m < 1 || nowMin - m > BOARD_WAIT) return;
+        due.push({ loop: loop, m: m, trip: row[3], lat: st[1], lon: st[2] });
+        if (ids.indexOf(id) < 0) ids.push(id);
+      });
+    });
+    if (!due.length) return;
+    getLive(sys, ids, function (live) {
+      if (!live || !live.at) return;
+      var late = [0xFFFF, 0xFFFF], nowS = Date.now() / 1000;
+      due.forEach(function (d) {
+        if (live.at.some(function (b) {
+          return b[3] === d.trip && nowS - b[2] < LIVE_FRESH && metres(b[0], b[1], d.lat, d.lon) <= AT_BAY;
+        })) late[d.loop] = d.m;
+      });
+      var any = late[0] !== 0xFFFF || late[1] !== 0xFFFF;
+      console.log('headway: late loops ' + JSON.stringify(late));
+      if (any || lateTold) Pebble.sendAppMessage({ LATE: packMinutes(late, 2) });
+      lateTold = any;
+    });
+  });
+}
+
 // The watch asks for a look as the wearer walks near a hub, which the phone
 // takes only while the hub's buses run, or with a stop's countdown up, which
 // ends once they've left the stop.
@@ -1437,6 +1477,7 @@ Pebble.addEventListener('appmessage', function (e) {
   if (e.payload && e.payload.FLICK) { console.log('headway: flick'); onFlick(); }
   else if (e.payload && e.payload.CD_CHECK) { console.log('headway: the watch asks again'); onCdCheck(); }
   else if (e.payload && e.payload.LOOK) onLook();
+  else if (e.payload && e.payload.LATE) onLate();
   else if (e.payload && e.payload.YARD) { console.log('headway: yard asked by the watch'); yardTick(false); }
 });
 

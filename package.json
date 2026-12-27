@@ -1,7 +1,7 @@
 {
   "name": "headway",
   "author": "Aaron Herbst",
-  "version": "1.35.0",
+  "version": "1.36.0",
   "keywords": [
     "pebble-app",
     "watchface",
@@ -96,7 +96,8 @@
       "TR_H",
       "SV_SHUT",
       "TR_L",
-      "TR_LI"
+      "TR_LI",
+      "LATE"
     ],
     "resources": {
       "media": [

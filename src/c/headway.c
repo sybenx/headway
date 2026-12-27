@@ -380,13 +380,9 @@ static int transit_ago(const uint16_t *list, int n, int now_min, int most) {
   }
   return best;
 }
-// Minutes since the latest departure gone in the last BOARD_WAIT, or -1: a
-// loop bus that late may still be at its bay. Not on the Classic, short of
-// room for it.
-#ifndef PBL_PLATFORM_APLITE
+// A loop due in the last BOARD_WAIT minutes may still be at its bay, late.
 #define BOARD_WAIT 10
 #define transit_prev(list, now_min) transit_ago(list, TR_MAX, now_min, BOARD_WAIT)
-#endif
 // Minutes until the first of n departures still ahead, or -1.
 static int transit_next(const uint16_t *list, int n, int now_min) {
   for (int i = 0; i < n; i++) {
@@ -1717,14 +1713,21 @@ static void fit(char *s, GFont f, int room) {
 #define CHIP 10
 static struct {
   bool show; int w, gap;
-  char min[8], at[8];
-#ifndef PBL_PLATFORM_APLITE
-  char was[8];   // the departure just gone, its bus maybe still at its bay
-#endif
+  bool late;                // a loop is still at its bay past its time
+  char min[12], at[12];
 } s_gb;
-#ifndef PBL_PLATFORM_APLITE
-static bool s_gb_nowas;   // leave the departure just gone out: it would cost a module
+#ifndef PBL_PLATFORM_APLITE   // short of room: always without
+static bool s_gb_short;     // LATE without its time, which would cost a module
 #endif
+
+// The loops the phone last saw at their bay past their time: the minute each
+// was due, TR_NONE for none. Good for a minute and a half, so with no news
+// the row goes back to the next departure.
+#define LATE_HOLD 90
+static struct { uint16_t due[2]; time_t at; } s_lt = { { TR_NONE, TR_NONE }, 0 };
+static int late_by(int i, int now_min) {   // minutes, or -1
+  return time(NULL) - s_lt.at < LATE_HOLD ? transit_ago(&s_lt.due[i], 1, now_min, BOARD_WAIT) : -1;
+}
 
 // The departure's clock time, without its A or P: the next half hour needs
 // no telling which.
@@ -1740,13 +1743,32 @@ static void layout_gb(int c_start, int avail_w, int val_y, int now_min, int now_
   s_gb.show = false;
   s_ln.n = s_ln.nb = 0;
   const int g = transit_next(s_tr.g, TR_MAX, now_min), b = transit_next(s_tr.b, TR_MAX, now_min);
-  if (g < 0 && b < 0) return;
+  const int lg = late_by(0, now_min), lb = late_by(1, now_min);
+  s_gb.late = lg > 0 || lb > 0;
+  if (g < 0 && b < 0 && !s_gb.late) return;
   const int next = g < 0 ? b : b < 0 ? g : g < b ? g : b;
   // A minute apart they leave together; further, only the sooner is this time's.
-  const bool has_g = g >= 0 && g <= next + 1, has_b = b >= 0 && b <= next + 1;
-  if (next == 0) strcpy(s_gb.min, "NOW");
-  else if (next == 1 && s_set.final_seconds) snprintf(s_gb.min, sizeof(s_gb.min), "%d SEC", 60 - now_sec);   // the last minute, in seconds
-  else snprintf(s_gb.min, sizeof(s_gb.min), "%d MIN", next);
+  bool has_g = g >= 0 && g <= next + 1, has_b = b >= 0 && b <= next + 1;
+  s_gb.at[0] = 0;
+  if (s_gb.late) {
+    // Past its time and still at its bay: that, not the next one, is the
+    // bus the wearer sees. Two that were due apart share no time.
+    has_g = lg > 0; has_b = lb > 0;
+#ifndef PBL_PLATFORM_APLITE
+    const int ago = lg > lb ? lg : lb, apart = has_g && has_b ? lg - lb : 0;
+    if (!s_gb_short && apart >= -1 && apart <= 1) {
+      gb_clock(s_gb.at, sizeof(s_gb.at), now_min - ago + 1440);
+      strcat(s_gb.at, " ");
+    }
+#endif
+    strcat(s_gb.at, "LATE");
+    strcpy(s_gb.min, "STILL HERE");
+  } else {
+    if (next == 0) strcpy(s_gb.min, "NOW");
+    else if (next == 1 && s_set.final_seconds) snprintf(s_gb.min, sizeof(s_gb.min), "%d SEC", 60 - now_sec);   // the last minute, in seconds
+    else snprintf(s_gb.min, sizeof(s_gb.min), "%d MIN", next);
+    if (next) gb_clock(s_gb.at, sizeof(s_gb.at), now_min + next);
+  }
   const Frame fr = { c_start, c_start + avail_w, 0, 0 };
   (void)fr;
   const int y = val_y - sc(4) - BADGE_H;
@@ -1756,19 +1778,7 @@ static void layout_gb(int c_start, int avail_w, int val_y, int now_min, int now_
   if (has_g) x = badge_put("G", 1, GColorFromHEX(0x94CB49).argb, x, y) - sc(2);
   x -= sc(1);
   const int ty = y + (BADGE_H - cap_of(s_f_to)) / 2;
-  if (next) { gb_clock(s_gb.at, sizeof(s_gb.at), now_min + next); x = line_put(s_gb.at, s_f_to, x, ty, true); }
-  // A departure due in the last few minutes goes before it: its bus may be
-  // the one still at the bay, late, and the two times tell which it is.
-#ifndef PBL_PLATFORM_APLITE
-  s_gb.was[0] = 0;
-  const int pg = transit_prev(s_tr.g, now_min), pb = transit_prev(s_tr.b, now_min);
-  const int prev = pg < 0 ? pb : pb < 0 ? pg : pg < pb ? pg : pb;
-  // Its minutes alone (:25): the next time beside it says the hour.
-  if (prev > 0 && next && !s_gb_nowas) {
-    snprintf(s_gb.was, sizeof(s_gb.was), ":%02d", (now_min - prev + 1440) % 60);
-    x = line_put(s_gb.was, s_f_to, x - sc(4), ty, true);
-  }
-#endif
+  if (s_gb.at[0]) x = line_put(s_gb.at, s_f_to, x, ty, true);
   const int vx = line_put(s_gb.min, s_f_mod, row_end(&fr, val_y, 11), val_y, false);
   if (vx < x) x = vx;
   s_gb.w = end - x;
@@ -1778,8 +1788,7 @@ static void layout_gb(int c_start, int avail_w, int val_y, int now_min, int now_
 }
 
 // The band's row: the second countdown at the hub, then the modules beside
-// it. The departure just gone gives way before a module does: shown only
-// where it costs the row nothing.
+// it. A late loop's time gives way before a module does.
 static void layout_mods(const Frame *fr, int band_top, int band_bot) __attribute__((noinline));
 static void layout_mods(const Frame *fr, int band_top, int band_bot) {
   layout_modules(s_f_mod, s_f_cap, fr->start, fr->end - fr->start - (s_gb.show ? s_gb.w + s_gb.gap : 0), band_top, band_bot);
@@ -1791,22 +1800,19 @@ static void layout_band(const Frame *fr, bool at_hub, int band_top, int band_bot
   const int now_min = t->tm_hour * 60 + t->tm_min, w = fr->end - fr->start;
   const int val_y = band_bot - sc(3) - cap_of(s_f_mod);
   if (val_y - sc(4) - BADGE_H < band_top - sc(2)) { s_ln.n = s_ln.nb = 0; layout_mods(fr, band_top, band_bot); return; }
-#ifndef PBL_PLATFORM_APLITE
-  s_gb_nowas = true;
+#ifdef PBL_PLATFORM_APLITE
   layout_gb(fr->start, w, val_y, now_min, t->tm_sec);
   layout_mods(fr, band_top, band_bot);
-  const int with = s_md.n;
-  s_gb_nowas = false;
-  layout_gb(fr->start, w, val_y, now_min, t->tm_sec);
-  layout_mods(fr, band_top, band_bot);
-  if (s_gb.was[0] && (s_md.n < with || !s_gb.show)) {   // it cost a module its place
-    s_gb_nowas = true;
+#else
+  int most = -1;
+  for (int pass = 0; pass < 3; pass++) {   // short, then in full, then short again if that cost a module
+    s_gb_short = pass != 1;
     layout_gb(fr->start, w, val_y, now_min, t->tm_sec);
     layout_mods(fr, band_top, band_bot);
+    if (!s_gb.late) break;
+    if (pass == 0) most = s_md.n;
+    else if (s_gb.show && s_md.n >= most) break;
   }
-#else
-  layout_gb(fr->start, w, val_y, now_min, t->tm_sec);
-  layout_mods(fr, band_top, band_bot);
 #endif
   // The modules' figures stand on one line with the second countdown's.
   if (s_md.n && s_gb.show) s_md.y = val_y - s_md.label_h - s_md.lgap;
@@ -2784,6 +2790,14 @@ static void looked(void) {   // a fix has just been taken, by whoever asked
   s_look_steps = steps_today();
   s_look_at = time(NULL);
 }
+// One word to the phone; false when the last is still on its way.
+static bool tell(uint32_t key) __attribute__((noinline));
+static bool tell(uint32_t key) {
+  DictionaryIterator *out;
+  if (app_message_outbox_begin(&out) != APP_MSG_OK) return false;
+  dict_write_uint8(out, key, 1);
+  return app_message_outbox_send() == APP_MSG_OK;
+}
 static void walk_look(void) {
   if ((!s_tr.near && !(s_cd_shown && !s_glance)) || s_set.transit == TRANSIT_OFF) return;
   const int32_t steps = steps_today();
@@ -2791,10 +2805,7 @@ static void walk_look(void) {
       ? (s_look_steps < 0 || steps < s_look_steps || steps - s_look_steps >= LOOK_STEPS)
       : time(NULL) - s_look_at >= LOOK_EVERY;
   if (!due) return;
-  DictionaryIterator *out;
-  if (app_message_outbox_begin(&out) != APP_MSG_OK) return;
-  dict_write_uint8(out, MESSAGE_KEY_LOOK, 1);
-  if (app_message_outbox_send() == APP_MSG_OK) looked();
+  if (tell(MESSAGE_KEY_LOOK)) looked();
 }
 
 #ifdef HAS_YARD
@@ -2806,12 +2817,18 @@ static void walk_look(void) {
 static void yard_ask(void) {
   const time_t now = time(NULL);
   if (!s_yd.near || now < s_yd.from || now >= s_yd.wuntil || now - s_yd_asked < YARD_EVERY) return;
-  DictionaryIterator *out;
-  if (app_message_outbox_begin(&out) != APP_MSG_OK) return;
-  dict_write_uint8(out, MESSAGE_KEY_YARD, 1);
-  if (app_message_outbox_send() == APP_MSG_OK) s_yd_asked = now;
+  if (tell(MESSAGE_KEY_YARD)) s_yd_asked = now;
 }
 #endif
+
+// At the hub, for the ten minutes after a loop was due out, the phone is asked
+// each minute whether its bus is still at the bay.
+static void late_ask(const struct tm *t) {
+  const int now_min = t->tm_hour * 60 + t->tm_min;
+  if (!transit_fresh(time(NULL)) || s_tr.state != 1) return;
+  if (transit_prev(s_tr.g, now_min) < 0 && transit_prev(s_tr.b, now_min) < 0) return;
+  tell(MESSAGE_KEY_LATE);
+}
 
 // Where the stop's system has live times, the phone is asked to look again
 // at five minutes and at one, so a late bus moves the countdown before it
@@ -2824,15 +2841,12 @@ static void cd_check(void) {
   struct tm *t = localtime(&now);
   const Schedule s = schedule_now(t, now);
   if (s.remaining != THRESHOLD && s.remaining != 1) return;
-  DictionaryIterator *out;
-  if (app_message_outbox_begin(&out) != APP_MSG_OK) return;
-  dict_write_uint8(out, MESSAGE_KEY_CD_CHECK, 1);
-  if (app_message_outbox_send() == APP_MSG_OK) s_cd_checked = now;
+  if (tell(MESSAGE_KEY_CD_CHECK)) s_cd_checked = now;
 }
 
 static void tick_handler(struct tm *tick_time, TimeUnits units) {
   retune_tick();
-  if (units & MINUTE_UNIT) walk_look();
+  if (units & MINUTE_UNIT) { walk_look(); late_ask(tick_time); }
   if (s_cd.n && !s_sv.lit && cd_current(face_now()) < 0) cd_let_go();   // its bus has gone
   cd_check();
 #ifdef HAS_YARD
@@ -3053,6 +3067,18 @@ static void take_list(const char *p) {
   }
 }
 
+// A number from the phone, or els where it said none; and its words, cut to fit.
+static int32_t num(DictionaryIterator *iter, uint32_t key, int32_t els) __attribute__((noinline));
+static int32_t num(DictionaryIterator *iter, uint32_t key, int32_t els) {
+  const Tuple *t = dict_find(iter, key);
+  return t ? t->value->int32 : els;
+}
+static void words(DictionaryIterator *iter, uint32_t key, char *out, size_t n) __attribute__((noinline));
+static void words(DictionaryIterator *iter, uint32_t key, char *out, size_t n) {
+  const Tuple *t = dict_find(iter, key);
+  strncpy(out, t ? t->value->cstring : "", n - 1); out[n - 1] = 0;
+}
+
 // n minutes past midnight, two bytes each, low first; TR_NONE for none.
 static void take_minutes(DictionaryIterator *iter, uint32_t key, uint16_t *out, int n) {
   const Tuple *t = dict_find(iter, key);
@@ -3065,15 +3091,11 @@ static void take_minutes(DictionaryIterator *iter, uint32_t key, uint16_t *out, 
 static void take_transit(DictionaryIterator *iter) {
   Tuple *tp = dict_find(iter, MESSAGE_KEY_TR_STATE);
   if (!tp) return;
-  Tuple *ta = dict_find(iter, MESSAGE_KEY_TR_AT);
-  Tuple *tarea = dict_find(iter, MESSAGE_KEY_TR_AREA);
-  Tuple *tkm = dict_find(iter, MESSAGE_KEY_TR_KM);
-  Tuple *tnear = dict_find(iter, MESSAGE_KEY_TR_NEAR);
   s_tr.state = (uint8_t)tp->value->int32;
-  s_tr.near = tnear ? (uint8_t)(tnear->value->int32 != 0) : 0;
+  s_tr.near = num(iter, MESSAGE_KEY_TR_NEAR, 0) != 0;
   looked();
-  s_tr.km = tkm ? (uint16_t)tkm->value->int32 : 0;
-  s_tr.area = tarea ? (uint8_t)(tarea->value->int32 != 0) : 1;
+  s_tr.km = (uint16_t)num(iter, MESSAGE_KEY_TR_KM, 0);
+  s_tr.area = num(iter, MESSAGE_KEY_TR_AREA, 1) != 0;
   take_minutes(iter, MESSAGE_KEY_TR_G, s_tr.g, TR_MAX);
   take_minutes(iter, MESSAGE_KEY_TR_B, s_tr.b, TR_MAX);
   take_minutes(iter, MESSAGE_KEY_TR_H, s_tr.h, H_MAX);
@@ -3086,7 +3108,7 @@ static void take_transit(DictionaryIterator *iter) {
     if (e) strncpy(s_tr.who[1], e + 1, sizeof(s_tr.who[1]) - 1);
   }
   for (int i = 0; i < H_MAX; i++) s_tr.which[i] = tl && tli && tli->length >= H_MAX ? tli->value->data[i] : 9;
-  s_tr.at = ta ? (time_t)ta->value->int32 : time(NULL);
+  s_tr.at = (time_t)num(iter, MESSAGE_KEY_TR_AT, time(NULL));
   transit_save();
 }
 
@@ -3117,6 +3139,11 @@ static void inbox_received(DictionaryIterator *iter, void *ctx) {
     layer_mark_dirty(s_face);
   }
 #endif
+  if (dict_find(iter, MESSAGE_KEY_LATE)) {
+    take_minutes(iter, MESSAGE_KEY_LATE, s_lt.due, 2);
+    s_lt.at = time(NULL);
+    layer_mark_dirty(s_face);
+  }
   // The phone's half-hourly look found the wearer gone from the stop.
   if ((tp = dict_find(iter, MESSAGE_KEY_CD_END))) {
     cd_let_go();   // pinned or not
@@ -3124,14 +3151,12 @@ static void inbox_received(DictionaryIterator *iter, void *ctx) {
     layer_mark_dirty(s_face);
   }
   if ((tp = dict_find(iter, MESSAGE_KEY_SV_N))) {
-    Tuple *ts = dict_find(iter, MESSAGE_KEY_SV_STOP);
-    Tuple *td = dict_find(iter, MESSAGE_KEY_SV_DIST);
     const bool keep = dict_find(iter, MESSAGE_KEY_SV_KEEP) != NULL;    // no fix: the last countdown stands
     const bool quiet = dict_find(iter, MESSAGE_KEY_SV_QUIET) != NULL;  // the watch asked, not a flick: nothing lights
     s_sv.n = (int)tp->value->int32;
     if (s_sv.n > SV_ROWS) s_sv.n = SV_ROWS;
     if (s_sv.n < 0) s_sv.n = 0;
-    strncpy(s_sv.stop, ts ? ts->value->cstring : "", sizeof(s_sv.stop) - 1); s_sv.stop[sizeof(s_sv.stop) - 1] = 0;
+    words(iter, MESSAGE_KEY_SV_STOP, s_sv.stop, sizeof(s_sv.stop));
 #ifdef HAS_WAVE
     Tuple *tm = dict_find(iter, MESSAGE_KEY_SV_MODE);
     s_sv.wave = tm && tm->value->int32 == 1 && s_sv.n > 0;
@@ -3149,16 +3174,16 @@ static void inbox_received(DictionaryIterator *iter, void *ctx) {
     // a late bus the timetable had as gone. The watch's own re-check keeps to
     // its bus, and once that has gone doesn't move on to the one after.
     if (!s_sv.wave && !keep && (!quiet || s_cd.n)) {
-      Tuple *tl = dict_find(iter, MESSAGE_KEY_SV_LIST), *tv = dict_find(iter, MESSAGE_KEY_SV_LIVE), *tx = dict_find(iter, MESSAGE_KEY_SV_SHUT);
+      Tuple *tl = dict_find(iter, MESSAGE_KEY_SV_LIST);
       static CdRow was;
       const bool same = s_cd.n && !strcmp(s_cd.stop, s_sv.stop);
       const bool held = same && (quiet || s_cd_picked);
       if (same) { was = s_cd.d[s_cd.cur]; char *c = find(was.routes, ','); if (c) *c = 0; }
       strncpy(s_cd.stop, s_sv.stop, sizeof(s_cd.stop) - 1); s_cd.stop[sizeof(s_cd.stop) - 1] = 0;
-      s_cd.dist = td ? (int16_t)td->value->int32 : 0;
-      s_cd.live_sys = tv && tv->value->int32 != 0;
-      s_cd.shut = tx != NULL;
-      strncpy(s_cd.alt, tx ? tx->value->cstring : "", sizeof(s_cd.alt) - 1); s_cd.alt[sizeof(s_cd.alt) - 1] = 0;
+      s_cd.dist = (int16_t)num(iter, MESSAGE_KEY_SV_DIST, 0);
+      s_cd.live_sys = num(iter, MESSAGE_KEY_SV_LIVE, 0) != 0;
+      s_cd.shut = dict_find(iter, MESSAGE_KEY_SV_SHUT) != NULL;
+      words(iter, MESSAGE_KEY_SV_SHUT, s_cd.alt, sizeof(s_cd.alt));
       take_list(tl ? tl->value->cstring : "");
       s_cd.cur = 0;
       s_cd_picked = held && s_cd_picked;
@@ -3195,9 +3220,7 @@ static void inbox_received(DictionaryIterator *iter, void *ctx) {
   take_byte(iter, MESSAGE_KEY_THEME, &s_set.theme);
   take_byte(iter, MESSAGE_KEY_NIGHT_START, &s_set.night_start);
   take_byte(iter, MESSAGE_KEY_NIGHT_END, &s_set.night_end);
-  if ((tp = dict_find(iter, MESSAGE_KEY_ACCENT))) {
-    s_set.accent = (uint32_t)tp->value->int32 & 0xFFFFFF;
-  }
+  s_set.accent = (uint32_t)num(iter, MESSAGE_KEY_ACCENT, s_set.accent) & 0xFFFFFF;
   take_byte(iter, MESSAGE_KEY_MOD1, &s_set.mod[0]);
   take_byte(iter, MESSAGE_KEY_MOD2, &s_set.mod[1]);
   take_byte(iter, MESSAGE_KEY_MOD3, &s_set.mod[2]);
@@ -3205,9 +3228,7 @@ static void inbox_received(DictionaryIterator *iter, void *ctx) {
     s_set.mod_icons = (uint8_t)tuple_int(tp);
     if (s_set.mod_icons > MOD_ICONS_COLOUR) s_set.mod_icons = MOD_ICONS_ON;
   }
-  if ((tp = dict_find(iter, MESSAGE_KEY_SECONDS))) {
-    s_set.final_seconds = tp->value->int32 != 0;
-  }
+  s_set.final_seconds = num(iter, MESSAGE_KEY_SECONDS, s_set.final_seconds) != 0;
   // "auto" is the phone's to resolve: it sends metric or imperial itself.
   if ((tp = dict_find(iter, MESSAGE_KEY_UNITS)) && tp->value->cstring[0] != 'a') {
     const bool imperial = (strcmp(tp->value->cstring, "imperial") == 0);
@@ -3218,29 +3239,21 @@ static void inbox_received(DictionaryIterator *iter, void *ctx) {
   }
 
   take_byte(iter, MESSAGE_KEY_TRANSIT, &s_set.transit);
-  if ((tp = dict_find(iter, MESSAGE_KEY_FLICK_ON))) {
-    s_set.flick = tp->value->int32 != 0;
-  }
-  if ((tp = dict_find(iter, MESSAGE_KEY_ANYWHERE))) {
-    s_set.anywhere = tp->value->int32 != 0;
-  }
-  if ((tp = dict_find(iter, MESSAGE_KEY_TR_RADIUS))) {
-    s_set.radius = (uint16_t)tp->value->int32;
-  }
+  s_set.flick = num(iter, MESSAGE_KEY_FLICK_ON, s_set.flick) != 0;
+  s_set.anywhere = num(iter, MESSAGE_KEY_ANYWHERE, s_set.anywhere) != 0;
+  s_set.radius = (uint16_t)num(iter, MESSAGE_KEY_TR_RADIUS, s_set.radius);
   // Weather arrives on the same channel, pushed by the JS side.
   if ((tp = dict_find(iter, MESSAGE_KEY_WOK))) {
     Tuple *tt = dict_find(iter, MESSAGE_KEY_TEMP);
-    Tuple *tc = dict_find(iter, MESSAGE_KEY_WCODE);
     if (tp->value->int32 && tt) {
       s_wx.temp = (int16_t)tt->value->int32;
-      s_wx.code = tc ? (uint8_t)tc->value->int32 : 0;
+      s_wx.code = (uint8_t)num(iter, MESSAGE_KEY_WCODE, 0);
 #ifdef HAS_RAIN
       Tuple *tr = dict_find(iter, MESSAGE_KEY_RAIN_AT);
       s_wx.rain_at = tr ? tr->value->int32 : 0;
 #endif
-      Tuple *th = dict_find(iter, MESSAGE_KEY_WHI), *tl = dict_find(iter, MESSAGE_KEY_WLO);
-      s_wx.hi = th && tl ? (int16_t)th->value->int32 : WX_NOHL;
-      s_wx.lo = th && tl ? (int16_t)tl->value->int32 : WX_NOHL;
+      s_wx.hi = (int16_t)num(iter, MESSAGE_KEY_WHI, WX_NOHL);   // sent together or not at all
+      s_wx.lo = (int16_t)num(iter, MESSAGE_KEY_WLO, WX_NOHL);
       s_wx.valid = true;
       s_wx.at = time(NULL);
       persist_write_data(WEATHER_KEY, &s_wx, sizeof(s_wx));
@@ -3260,6 +3273,7 @@ static void battery_changed(BatteryChargeState state) {
   layer_mark_dirty(s_face);
 }
 
+#ifndef PBL_PLATFORM_APLITE   // no timeline peek there
 static void unobstructed_changing(AnimationProgress progress, void *context) {
   layer_mark_dirty(s_face);
 }
@@ -3268,21 +3282,27 @@ static void unobstructed_settled(void *context) {
   layer_mark_dirty(s_face);
 }
 
+#endif
+
 static void window_load(Window *window) {
   Layer *root = window_get_root_layer(window);
   s_face = layer_create(layer_get_bounds(root));
   layer_set_update_proc(s_face, face_update);
   layer_add_child(root, s_face);
 
+#ifndef PBL_PLATFORM_APLITE
   const UnobstructedAreaHandlers handlers = {
       .change = unobstructed_changing,
       .did_change = unobstructed_settled,
   };
   unobstructed_area_service_subscribe(handlers, NULL);
+#endif
 }
 
 static void window_unload(Window *window) {
+#ifndef PBL_PLATFORM_APLITE
   unobstructed_area_service_unsubscribe();
+#endif
   layer_destroy(s_face);
 }
 

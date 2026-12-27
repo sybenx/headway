@@ -29,6 +29,12 @@ from transitous.org/sources and OpenStreetMap.
 The weather service gets your location rounded to about 100 m; otherwise
 it stays on your phone. No accounts.
 
+## Release notes (1.36.0)
+
+In Logan, a Green or Blue Loop that's late but still at its bay now says so.
+
+When a stop shows both directions, each one says if it's the last bus.
+
 ## Release notes (1.35.0)
 
 One flick at a stop now shows where the bus is going and counts down until

@@ -29,7 +29,7 @@ function run(o, done) {
       me.status = 200;
       if (m) { try { me.responseText = files[m[1]] = files[m[1]] || fs.readFileSync(root + '/site/data/v2/' + m[1], 'utf8'); } catch (e) { me.status = 404; } }
       else if (/alerts/.test(me.u) && o.alert) me.response = o.alert;
-      else if (/live\.cacherider/.test(me.u) && o.live) me.responseText = JSON.stringify({ t: now / 1000, now: now / 1000, trips: o.live, at: [] });
+      else if (/live\.cacherider/.test(me.u) && o.live) me.responseText = JSON.stringify({ t: now / 1000, now: now / 1000, trips: o.live, at: (o.buses || []).map(function (b) { return [b[0], b[1], now / 1000 - b[2], b[3]]; }) });
       else me.status = 404;
       me.onload();
     });
@@ -48,7 +48,7 @@ function run(o, done) {
   handlers.ready();
   setTimeout(function () {
     sent.length = 0;
-    handlers.appmessage({ payload: { FLICK: 1 } });
+    handlers.appmessage({ payload: o.buses ? { LATE: 1 } : { FLICK: 1 } });
     setTimeout(function () {
       if (!o.walk) return done(sent);
       // Then so many metres north, and the watch asks for a look.
@@ -75,9 +75,10 @@ if (require.main === module) {
     var t = list[i++];
     if (!t) { console.log(failed ? failed + ' FAILED' : 'all ' + list.length + ' good'); process.exit(failed ? 1 : 0); }
     var p = t.id ? stop(t.id) : t, o = { lat: p.lat, lon: p.lon, at: t.at, live: t.live, walk: t.walk };
+    if (t.buses) { o.live = {}; o.buses = t.buses.map(function (b) { var s = stop(b[0]); return [s.lat + b[1] / 111320, s.lon, b[2], b[3]]; }); }
     if (t.alert) o.alert = alertFor(t.alert.stops, t.alert.text, new RealDate(t.at).getTime() / 1000 - 86400, new RealDate(t.at).getTime() / 1000 + 86400);
     run(o, function (sent) {
-      var got = t.walk ? (sent.some(function (m) { return m.CD_END; }) ? 'gone' : 'still there') : t.hub ? JSON.stringify(sent.map(function (m) { return [m.TR_STATE, m.TR_L, m.TR_LI]; })) : said(sent);
+      var got = t.buses ? 'late ' + sent.filter(function (m) { return m.LATE; }).map(function (m) { return [0, 2].map(function (i) { var v = m.LATE[i] + 256 * m.LATE[i + 1]; return v === 65535 ? '-' : Math.floor(v / 60) + ':' + ('0' + v % 60).slice(-2); }).join(' '); }).join() : t.walk ? (sent.some(function (m) { return m.CD_END; }) ? 'gone' : 'still there') : t.hub ? JSON.stringify(sent.map(function (m) { return [m.TR_STATE, m.TR_L, m.TR_LI]; })) : said(sent);
       var bad = (t.has || []).filter(function (x) { return got.indexOf(x) < 0; }).concat((t.not || []).filter(function (x) { return got.indexOf(x) >= 0; }));
       if (bad.length) failed++;
       console.log((bad.length ? 'FAIL ' : 'ok   ') + t.what + '\n       ' + got + (bad.length ? '\n       wrong: ' + bad.join(' / ') : ''));
