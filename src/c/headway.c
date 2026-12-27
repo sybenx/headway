@@ -2790,22 +2790,21 @@ static void looked(void) {   // a fix has just been taken, by whoever asked
   s_look_steps = steps_today();
   s_look_at = time(NULL);
 }
-// One word to the phone; false when the last is still on its way.
-static bool tell(uint32_t key) __attribute__((noinline));
-static bool tell(uint32_t key) {
+// One word to the phone, or two; false when the last is still on its way.
+static bool tell(uint32_t key, uint32_t also) __attribute__((noinline));
+static bool tell(uint32_t key, uint32_t also) {
   DictionaryIterator *out;
   if (app_message_outbox_begin(&out) != APP_MSG_OK) return false;
   dict_write_uint8(out, key, 1);
+  if (also) dict_write_uint8(out, also, 1);
   return app_message_outbox_send() == APP_MSG_OK;
 }
-static void walk_look(void) {
-  if ((!s_tr.near && !(s_cd_shown && !s_glance)) || s_set.transit == TRANSIT_OFF) return;
+static bool look_due(void) {
+  if ((!s_tr.near && !(s_cd_shown && !s_glance)) || s_set.transit == TRANSIT_OFF) return false;
   const int32_t steps = steps_today();
-  const bool due = steps >= 0
+  return steps >= 0
       ? (s_look_steps < 0 || steps < s_look_steps || steps - s_look_steps >= LOOK_STEPS)
       : time(NULL) - s_look_at >= LOOK_EVERY;
-  if (!due) return;
-  if (tell(MESSAGE_KEY_LOOK)) looked();
 }
 
 #ifdef HAS_YARD
@@ -2817,17 +2816,22 @@ static void walk_look(void) {
 static void yard_ask(void) {
   const time_t now = time(NULL);
   if (!s_yd.near || now < s_yd.from || now >= s_yd.wuntil || now - s_yd_asked < YARD_EVERY) return;
-  if (tell(MESSAGE_KEY_YARD)) s_yd_asked = now;
+  if (tell(MESSAGE_KEY_YARD, 0)) s_yd_asked = now;
 }
 #endif
 
 // At the hub, for the ten minutes after a loop was due out, the phone is asked
 // each minute whether its bus is still at the bay.
-static void late_ask(const struct tm *t) {
+static bool late_due(const struct tm *t) {
   const int now_min = t->tm_hour * 60 + t->tm_min;
-  if (!transit_fresh(time(NULL)) || s_tr.state != 1) return;
-  if (transit_prev(s_tr.g, now_min) < 0 && transit_prev(s_tr.b, now_min) < 0) return;
-  tell(MESSAGE_KEY_LATE);
+  return transit_fresh(time(NULL)) && s_tr.state == 1
+      && (transit_prev(s_tr.g, now_min) >= 0 || transit_prev(s_tr.b, now_min) >= 0);
+}
+// Both asks in one message: a second would find the first still on its way.
+static void minute_asks(const struct tm *t) {
+  const bool look = look_due(), late = late_due(t);
+  if (look || late)
+    if (tell(look ? MESSAGE_KEY_LOOK : MESSAGE_KEY_LATE, look && late ? MESSAGE_KEY_LATE : 0) && look) looked();
 }
 
 // Where the stop's system has live times, the phone is asked to look again
@@ -2841,12 +2845,12 @@ static void cd_check(void) {
   struct tm *t = localtime(&now);
   const Schedule s = schedule_now(t, now);
   if (s.remaining != THRESHOLD && s.remaining != 1) return;
-  if (tell(MESSAGE_KEY_CD_CHECK)) s_cd_checked = now;
+  if (tell(MESSAGE_KEY_CD_CHECK, 0)) s_cd_checked = now;
 }
 
 static void tick_handler(struct tm *tick_time, TimeUnits units) {
   retune_tick();
-  if (units & MINUTE_UNIT) { walk_look(); late_ask(tick_time); }
+  if (units & MINUTE_UNIT) minute_asks(tick_time);
   if (s_cd.n && !s_sv.lit && cd_current(face_now()) < 0) cd_let_go();   // its bus has gone
   cd_check();
 #ifdef HAS_YARD

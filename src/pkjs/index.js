@@ -1474,10 +1474,10 @@ function onLook() {
 }
 
 Pebble.addEventListener('appmessage', function (e) {
+  if (e.payload && e.payload.LATE) onLate();   // may come with a LOOK
   if (e.payload && e.payload.FLICK) { console.log('headway: flick'); onFlick(); }
   else if (e.payload && e.payload.CD_CHECK) { console.log('headway: the watch asks again'); onCdCheck(); }
   else if (e.payload && e.payload.LOOK) onLook();
-  else if (e.payload && e.payload.LATE) onLate();
   else if (e.payload && e.payload.YARD) { console.log('headway: yard asked by the watch'); yardTick(false); }
 });
 
