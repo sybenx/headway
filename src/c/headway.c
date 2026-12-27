@@ -1646,7 +1646,7 @@ static int row_end(const Frame *fr, int y, int h) {
 #define LINE_GAP 6
 #endif
 #ifdef PBL_PLATFORM_APLITE
-#define LN_MAX 6
+#define LN_MAX 7
 #define BD_MAX 4
 #else
 #define LN_MAX 8
@@ -2346,7 +2346,12 @@ static void layout_stop(const struct tm *t, const Frame *fr, const Frame *band, 
       layout_to(k, i, fr, k ? date_end : mod_end, y);
       const int m = (int)((s_cd.d[i].at - (s_now - t->tm_sec)) / 60);
       if (m <= 0) strcpy(s_ln.num[k], "NOW"); else snprintf(s_ln.num[k], sizeof(s_ln.num[k]), "%d MIN", m);
-      line_put(s_ln.num[k], s_f_bigdate, row_end(fr, ny, big), ny, false);
+      const int x = line_put(s_ln.num[k], s_f_bigdate, row_end(fr, ny, big), ny, false) - sc(4);
+      if (!(s_cd.d[i].flags & ROW_LAST)) continue;
+      // LAST BUS before its minutes, on their baseline. The lower one is
+      // beside the date, which gives way.
+      const int lx = line_put("LAST BUS", s_f_to, x, ny + big - cap_of(s_f_to), false);
+      if (k && lx < date_end + sc(4)) s_bk.show_date = false;
     }
     return;
   }
