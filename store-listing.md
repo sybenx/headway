@@ -14,11 +14,11 @@ Flick your wrist, see your next ride
 
 ## Description
 
-Headway is a watchface that tells you when your bus, train or tram leaves.
+Headway tells you when your bus, train or tram leaves.
 
-It shows the time, date, weather, and heart rate or steps. Flick your wrist at a bus stop or station to see what's coming, where it's going and when. Flick again for other routes.
+Flick your wrist at a bus stop or station to see what's coming, where it's going and when. Flick again for other routes.
 
-First, turn on "Flick anywhere, with Transitous" in Headway's settings in the Pebble app. Each flick sends Transitous, a free service, your approximate location to find your stop. Not every city is covered, so try yours. Times are live where local agencies share them, otherwise from the timetable.
+First, turn on "Flick anywhere, with Transitous" in Headway's settings. Each flick sends Transitous, a free service, your approximate location to find your stop. Not every city is covered, so try yours. Times are live where local agencies share them, otherwise from the timetable.
 
 Data from transitous.org/sources and OpenStreetMap.
 
