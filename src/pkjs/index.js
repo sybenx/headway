@@ -1080,7 +1080,10 @@ function answerStop(o) {
     console.log('headway: nearest stop ' + Math.round(o.best.d) + ' m off, past the range of ' + cdRange());
     return sendNothing(false, o.quiet);
   }
-  var list = departures(o.deps, o.colour, o.today, o.timetable);
+  // A bus shows until a minute after its time. With seconds of that left it
+  // would take the answer with it, so a flick goes to the ones after it.
+  var soon = Date.now() / 1000 + 15, later = o.quiet ? [] : o.deps.filter(function (d) { return d.at + 60 > soon; });
+  var list = departures(later.length ? later : o.deps, o.colour, o.today, o.timetable);
   if (!list.length) return sendNothing(false, o.quiet);
   sendList(o.title, dist, list, o.liveSys, o.best, o.quiet);
 }
