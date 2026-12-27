@@ -232,6 +232,7 @@ function whoLeaves(day, minutes) {
     var list = day.who && day.who[m];
     if (!list || !list.length) return 9;
     var t = runs(list, day.all), full = (list.length > 1 ? 'ROUTES ' : 'ROUTE ') + t;
+    if (full.length > ROUTES_FIT) full = full.replace(/, /g, ',');
     var line = full.length <= ROUTES_FIT ? full : t.length <= ROUTES_FIT ? t : '';
     if (!line) return 9;
     if (lines.indexOf(line) < 0) lines.push(line);
@@ -1033,7 +1034,7 @@ function hubChips(deps, dayWord, index, stops, inNow, loops, onDay) {
   // Each loop's next departure, by time as the hub's lines always are.
   var next = {};
   var firsts = deps.filter(function (d) {
-    if ((loops || []).indexOf(d.route) < 0 || next[d.route]) return false;
+    if ((loops || []).indexOf(d.route) < 0 || next[d.route] || (d.at && d.at + 60 <= Date.now() / 1000)) return false;
     return (next[d.route] = true);
   });
   // The loops' lines are in colour, like the chips, only where the bus is in.

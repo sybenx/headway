@@ -201,7 +201,6 @@ static bool s_glance;     // with nothing counting down in it: gone with the fli
 static int8_t s_cd_cur;   // the row counted to
 static int8_t s_cd_two;   // the same route's other way, under it, or -1
 static bool s_cd_picked;  // the wearer flicked to this row, rather than it being the soonest
-static time_t s_cd_got;   // when the phone last answered
 
 static bool cd_ahead(int i, time_t now) { return i < s_cd.n && now < s_cd.d[i].at + 60; }   // a minute's grace after its time
 static bool cd_counts(int i, time_t now) { return cd_ahead(i, now) && s_cd.d[i].at - now <= CD_CLOCK_MIN * 60; }
@@ -1633,10 +1632,16 @@ static int row_end(const Frame *fr, int y, int h) {
 // it, so little sits beneath the text renderer.
 #ifdef LARGE
 #define BADGE_H 19
+#define BADGE_MIN 18
+#define BADGE_PAD 6
+#define BADGE_GAP 4     // 2 and 5, not 25
 #define TO_GAP 2        // a badge row to the block below it
 #define LINE_GAP 8      // between the lines of small text
 #else
 #define BADGE_H 14
+#define BADGE_MIN 12
+#define BADGE_PAD 4
+#define BADGE_GAP 4
 #define TO_GAP 1
 #define LINE_GAP 6
 #endif
@@ -1651,7 +1656,7 @@ static struct {
   int n, nb;
   struct { const char *t; GFont f; int16_t x, y; bool dim; } l[LN_MAX];   // x, y on the screen
   struct { char t[8]; int16_t x, y, w, gx, gy; uint8_t col; } b[BD_MAX];
-  char to[2][25], num[2][8], name[24], note[12], alt[28], day[10], clock[10];
+  char to[2][25], num[2][8], name[24], note[16], alt[28], day[10], clock[10];
 } s_ln;
 static int cap_of(GFont f) { return barlow_metrics(measure("8", f).h).cap; }
 // A line of text ending at the logical x end, its capitals' top at y.
@@ -1674,7 +1679,7 @@ static int badge_put(const char *t, int len, uint8_t col, int end, int y) {
   if (len > (int)sizeof(s_ln.b[k].t) - 1) len = sizeof(s_ln.b[k].t) - 1;
   memcpy(s_ln.b[k].t, t, len); s_ln.b[k].t[len] = 0;
   const Metrics m = barlow_metrics(measure("8", s_f_badge).h);
-  const int gw = run_w(s_ln.b[k].t, s_f_badge, false, 0), w = gw + 6 > BADGE_H ? gw + 6 : BADGE_H;
+  const int gw = run_w(s_ln.b[k].t, s_f_badge, false, 0), w = gw + BADGE_PAD > BADGE_MIN ? gw + BADGE_PAD : BADGE_MIN;
   s_ln.b[k].w = w; s_ln.b[k].y = y; s_ln.b[k].col = col;
   s_ln.b[k].x = mapx(end - w, w);
   s_ln.b[k].gx = s_ln.b[k].x + (w - gw + 1) / 2;
@@ -1887,14 +1892,15 @@ static struct {
 static bool light_theme(void) { return gcolor_equal(s_ground, GColorWhite); }
 #endif
 
+// AWAY, since 60 M or 0.2 MI alone reads as minutes.
 static void format_dist(char *out, size_t n, int metres) {
   if (s_set.imperial) {
     const int ft = metres * 328 / 100;
-    if (ft < 1000) snprintf(out, n, "%d FT", ft);
-    else snprintf(out, n, "%d.%d MI", ft / 5280, (ft % 5280) * 10 / 5280);
+    if (ft < 1000) snprintf(out, n, "%d FT AWAY", ft);
+    else snprintf(out, n, "%d.%d MI AWAY", ft / 5280, (ft % 5280) * 10 / 5280);
   } else {
-    if (metres < 1000) snprintf(out, n, "%d M", metres);
-    else snprintf(out, n, "%d.%d KM", metres / 1000, (metres % 1000) / 100);
+    if (metres < 1000) snprintf(out, n, "%d M AWAY", metres);
+    else snprintf(out, n, "%d.%d KM AWAY", metres / 1000, (metres % 1000) / 100);
   }
 }
 
@@ -2269,7 +2275,7 @@ static void layout_to(int k, int i, const Frame *fr, int start, int y) {
   for (int c = 0; c < len && nb < 3; c++) if (d->routes[c] == ',') at[nb++] = c + 1;
   for (int b = nb - 1; b >= 0; b--) {
     const int stop = b == nb - 1 ? len : at[b + 1] - 1;
-    x = badge_put(d->routes + at[b], stop - at[b], d->col[b], x, y) - (b ? sc(1) : 0);
+    x = badge_put(d->routes + at[b], stop - at[b], d->col[b], x, y) - (b ? BADGE_GAP : 0);
   }
   x -= sc(2);
   char *to = s_ln.to[k];
@@ -2292,7 +2298,7 @@ static void layout_stop(const struct tm *t, const Frame *fr, const Frame *band, 
   s_ln.n = s_ln.nb = 0;
   const int to_y = s_bk.block_y - TO_GAP - BADGE_H;
   const int cl = cap_of(s_f_label), big = cap_of(s_f_bigdate), note_y = to_y - LINE_GAP - cl, name_y = note_y - LINE_GAP - cl - 1;
-  const int date_end = s_bk.show_date ? fr->start + s_bk.date_w + sc(2) : fr->start;
+  const int date_end = s_bk.show_date ? fr->start + s_bk.date_w + sc(1) : fr->start;
   // The modules: their figures on the note's line, their icons on the name's.
   layout_band(band, false, band_top, to_y, t);
   if (s_md.n) s_md.y = note_y + cl - s_md.m_val.cap + (s_md.m_val.cap - cl) - s_md.label_h - s_md.lgap;
@@ -2347,7 +2353,7 @@ static void layout_stop(const struct tm *t, const Frame *fr, const Frame *band, 
   if (d->flags & ROW_LAST) strcpy(s_ln.note, "LAST BUS");
   else if ((d->flags & ROW_TIMETABLE) && d->at - s_now < 30 * 60) strcpy(s_ln.note, "SCHEDULED");
   else if (s_cd.dist > 0) format_dist(s_ln.note, sizeof(s_ln.note), s_cd.dist);
-  if (note_y >= band_top) line_put(s_ln.note, s_f_label, row_end(fr, note_y, cl), note_y, false);
+  if (note_y >= band_top) line_put(s_ln.note, s_f_to, row_end(fr, note_y, cl), note_y - 1, false);
   // Another day's: the day, then the time.
   if (s_bk.bare_block) {
     const time_t at = d->at;
@@ -2938,7 +2944,6 @@ static bool flick_asks(void) {
 // few hundred milliseconds later. Taps within TAP_SAME_MS of the last one are
 // that same flick and count for nothing, so one flick never reads as two.
 #define TAP_SAME_MS 300
-#define CD_ASK_AGAIN 60   // seconds: a flick on an answer older than this asks the phone too
 static uint32_t s_tapped;
 static void tap_handler(AccelAxisType axis, int32_t direction) {
   (void)axis; (void)direction;
@@ -2954,19 +2959,15 @@ static void tap_handler(AccelAxisType axis, int32_t direction) {
   // The phone is asked only where the answer could be worth a fix
   // (flick_asks).
   light_enable_interaction();
-  // With a countdown up, a flick steps to the next place the stop's buses go,
-  // at once. If the answer isn't fresh the phone is asked as well: the wearer
-  // may have walked to another stop.
-  const time_t now = face_now();
-  if (s_cd_shown && cd_step(now)) {
+  // While an answer is lit, a flick steps to the next place the stop's buses
+  // go. Once it has settled a flick asks afresh: the wearer may have moved,
+  // and an arm swinging doesn't change the bus they're waiting for.
+  if (s_sv.lit && s_cd_shown && cd_step(face_now())) {
     s_cd_picked = true;
     cd_keep();
-    if (s_sv.pending || now - s_cd_got < CD_ASK_AGAIN) {
-      s_sv.lit = true;
-      if (!s_sv.pending) { drain_start(); stopview_hold(SV_SHOW_MS); }
-      retune_tick(); layer_mark_dirty(s_face);
-      return;
-    }
+    if (!s_sv.pending) { drain_start(); stopview_hold(SV_SHOW_MS); }
+    retune_tick(); layer_mark_dirty(s_face);
+    return;
   }
   if (s_sv.pending) return;
   s_sv.lit = true;
@@ -3159,7 +3160,6 @@ static void inbox_received(DictionaryIterator *iter, void *ctx) {
         if (quiet && (i == s_cd.n || s_cd.d[i].at - was.at > 10 * 60)) s_cd.n = 0;   // gone
       }
       if (!held) while (s_cd.cur + 1 < s_cd.n && !cd_ahead(s_cd.cur, face_now())) s_cd.cur++;   // just gone as the answer came
-      s_cd_got = time(NULL);
       if (s_cd.n) cd_keep(); else persist_delete(STOPCD_KEY);
     }
     if (quiet) { retune_tick(); layer_mark_dirty(s_face); return; }

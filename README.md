@@ -103,7 +103,8 @@ closed stop, the answer goes with the flick's light instead, a hairline
 draining down the edge.
 
 A stop with more than one route counts down to the soonest bus, whichever
-route. Flick again for the next, round to the first. A route that goes both
+route. Flick again while the answer is lit for the next, round to the first;
+later, a flick asks afresh. A route that goes both
 ways from one stop shows both, `TO LOGAN` and `TO PRESTON`, each with its
 minutes. One line above says what's worth knowing: `LAST BUS` for the day's
 last to there; `SCHEDULED` where live times exist but not for this bus. A
