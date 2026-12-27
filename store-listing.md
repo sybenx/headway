@@ -10,24 +10,19 @@ Headway
 
 ## Short description
 
-A sleeve-aware transit watch.
+Flick your wrist, see your next ride
 
 ## Description
 
-A sleeve-aware transit watch: the time, heart rate, weather and date hang
-from the outer edge, the part a cuff uncovers first. Rain due within the
-hour shows on the face.
+At a stop, flick your wrist. Headway shows where the next bus, train or tram is going and counts down until it leaves. Flick again for the stop's other routes.
 
-Near Connect (Logan, Utah) or UTA (Ogden to Provo), flick your wrist at a
-stop to see where the next bus is going and count down to it, with live times
-where there are any. Flick again for the stop's other routes.
+First, open Headway's settings and turn on "Flick anywhere, with Transitous". Flicks then send your approximate location to Transitous, a free service covering many cities and regions, but not all.
 
-Optional: turn on Transitous (transitous.org) for the same countdown
-anywhere else. Off by default; it sends your location, rounded to about 100 m. Data
-from transitous.org/sources and OpenStreetMap.
+Times are live where available, otherwise from the timetable.
 
-The weather service gets your location rounded to about 100 m; otherwise
-it stays on your phone. No accounts.
+Between rides: time, date, weather, and heart rate or steps.
+
+Data from transitous.org/sources and OpenStreetMap.
 
 ## Release notes (1.36.0)
 
