@@ -20,7 +20,7 @@ First, open Headway's settings and turn on "Flick anywhere, with Transitous". Fl
 
 Times are live where available, otherwise from the timetable.
 
-Between rides: time, date, weather, and heart rate or steps.
+Also shows the date, weather, and heart rate or steps.
 
 Data from transitous.org/sources and OpenStreetMap.
 
