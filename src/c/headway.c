@@ -2276,6 +2276,10 @@ static void layout_to(int k, int i, const Frame *fr, int start, int y) {
   for (int b = nb - 1; b >= 0; b--) {
     const int stop = b == nb - 1 ? len : at[b + 1] - 1;
     x = badge_put(d->routes + at[b], stop - at[b], d->col[b], x, y) - (b ? BADGE_GAP : 0);
+#ifndef PBL_COLOR
+    // Two black badges side by side read as one number: 2 & 5, not 25.
+    if (b) x = line_put("&", s_f_to, x + 2, y + (BADGE_H - cap_of(s_f_to)) / 2, false) - 1;
+#endif
   }
   x -= sc(2);
   char *to = s_ln.to[k];

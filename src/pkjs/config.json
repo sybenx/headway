@@ -318,9 +318,9 @@
       {
         "type": "toggle",
         "messageKey": "FLICK_ON",
-        "label": "Flick for the nearest stop",
+        "label": "Flick at a stop",
         "defaultValue": true,
-        "description": "Flick your wrist at a stop to count down to the next bus and see where it's going. It stays until the bus goes or you leave the stop. Flick again for the stop's other routes."
+        "description": "Flick your wrist at a stop to count down to the next bus and see where it's going. Flick again for the stop's other routes."
       },
       {
         "type": "toggle",

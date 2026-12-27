@@ -19,9 +19,8 @@ from the outer edge, the part a cuff uncovers first. Rain due within the
 hour shows on the face.
 
 Near Connect (Logan, Utah) or UTA (Ogden to Provo), flick your wrist at a
-stop: where the next bus is going and how many minutes you have, live where
-there are live times. It stays up until the bus leaves or you do. Flick again
-for the stop's other routes.
+stop to see where the next bus is going and count down to it, with live times
+where there are any. Flick again for the stop's other routes.
 
 Optional: turn on Transitous (transitous.org) for the same countdown
 anywhere else. Off by default; it sends your location, rounded to about 100 m. Data
@@ -33,14 +32,10 @@ it stays on your phone. No accounts.
 ## Release notes (1.35.0)
 
 One flick at a stop now shows where the bus is going and counts down until
-it leaves or you do. No more double flick. If your route runs both ways,
-you see both. It tells you when it's the last bus, and when your stop is
-closed, which stop to use instead.
+it leaves. No more double flick.
 
-The transit center countdown says which routes are leaving.
-
-Now on the Pebble Round 2. Easier to read on black and white watches. And on
-the original Pebble, weather and bus times work again.
+Now on the Pebble Round 2. On the original Pebble, weather and bus times work
+again.
 
 ## Release notes (1.34.0)
 
