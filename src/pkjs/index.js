@@ -846,7 +846,7 @@ function sendAnswer(msg) {
 // the stops the fix's accuracy adds: the countdown is for the stop you're
 // at, not one across the park with a sooner bus. The watch counts to the
 // first and a flick steps to the next.
-var CD_MAX = 5, CD_CLASSIC = 3, FLAG_TIMETABLE = 1, FLAG_LAST = 2, NOTE_SOON = 30 * 60;
+var CD_MAX = 5, CD_CLASSIC = 3, FLAG_TIMETABLE = 1, FLAG_LAST = 2, FLAG_OTHER = 4, NOTE_SOON = 30 * 60;
 // Where the countdown's stop is, for a look to end it once the wearer has
 // gone, and until when; null with none running. Kept across this script's
 // restarts, as the watch keeps the countdown.
@@ -870,16 +870,18 @@ function departures(deps, colour, today, timetable) {
   var watch = Pebble.getActiveWatchInfo && Pebble.getActiveWatchInfo(), most = watch && watch.platform === 'aplite' ? CD_CLASSIC : CD_MAX;
   deps.forEach(function (d) { if (d.near) lastTo[d.to] = Math.max(lastTo[d.to] || 0, d.at); });
   deps.filter(function (d) { return d.near; }).concat(deps.filter(function (d) { return !d.near; })).forEach(function (d) {
-    var route = /^\d+ [AP]M$/.test(d.route) ? routeStem(d.route) : d.route.replace(/[|:,]/g, '').slice(0, 7), key = route + '|' + d.to;
+    var route = /^\d+ [AP]M$/.test(d.route) ? routeStem(d.route) : d.route.replace(/[|:,]/g, '').slice(0, 8), key = route + '|' + d.to;
     if (seen[key]) return;
     seen[key] = true;
     var with_ = rows.filter(function (r) { return r.at === d.at && r.to === d.to && r.near === d.near && r.routes.length < 3 && r.len + route.length < 11; })[0];
     if (with_) { with_.len += route.length + 1; with_.live = with_.live && d.live; with_.routes.push(route + ':' + (colour(d.route) & 0xFFFFFF)); return; }
     if (rows.length === most) return;
-    rows.push({ at: d.at, to: d.to, near: d.near, live: d.live, len: route.length, routes: [route + ':' + (colour(d.route) & 0xFFFFFF)] });
+    rows.push({ at: d.at, to: d.to, near: d.near, live: d.live, other: d.other, len: route.length, routes: [route + ':' + (colour(d.route) & 0xFFFFFF)] });
   });
   return rows.map(function (r) {
     var flags = (timetable && !r.live && r.at - now < NOTE_SOON ? FLAG_TIMETABLE : 0) | (today && r.near && r.to && r.at === lastTo[r.to] ? FLAG_LAST : 0);
+    // A train or a ferry is the LAST ONE; the Classic has only LAST BUS, so it isn't told.
+    if (r.other && flags & FLAG_LAST) flags = most === CD_CLASSIC ? flags - FLAG_LAST : flags | FLAG_OTHER;
     return [r.at, flags, r.to, r.routes.join(',')].join('|');
   });
 }
@@ -1086,10 +1088,11 @@ function answerStop(o) {
 // ---- Transitous: a flick anywhere, for those who turn it on
 // Off by default, and staying so: the agency's own timetable answers
 // wherever the face knows one, and Transitous (MOTIS over every open feed,
-// transitous.org) only outside them. It is asked for the departures within
-// ANY_RADIUS of the fix rounded to three places (about 100 m), and a stop
-// the wearer is at, if the first answer is thin there, by that stop alone.
-var ANY_URL = 'https://api.transitous.org/api/v6/stoptimes', ANY_RADIUS = 500, ANY_N = 24, ANY_STOP_N = 12;
+// transitous.org) only outside them. First the stops around the fix rounded
+// to three places (about 100 m), to find the wearer's own; then that stop's
+// departures, by its name for it. In a busy centre the next departures of
+// the whole neighbourhood would leave the wearer's own stop out.
+var ANY_URL = 'https://api.transitous.org/api/', ANY_BOX = 0.0045, ANY_N = 30, ANY_TRIES = 3;
 var ANY_WAIT = 6000, VERSION = require('../../package.json').version;
 // A switch to hold it back whatever was saved, as before Transitous had heard
 // from us (1.23.2); the watch keeps its own.
@@ -1099,11 +1102,11 @@ function anywhere() {
   var v = settings().ANYWHERE;
   return v === true || v === 1 || v === '1' || v === 'true';
 }
-function askAnywhere(query, cb) {
+function askAnywhere(what, cb) {
   var done = false;
   function finish(v) { if (!done) { done = true; cb(v); } }
   var req = new XMLHttpRequest();
-  req.open('GET', ANY_URL + '?' + query, true);
+  req.open('GET', ANY_URL + what, true);
   // Transitous asks every client to say who it is, in the User-Agent. The
   // phone's web view drops a User-Agent set by a page without a word (Core's
   // Android app sends its own, and no Referer), so the same words go in
@@ -1114,7 +1117,7 @@ function askAnywhere(query, cb) {
   req.onload = function () {
     var d = null;
     try { d = req.status === 200 ? JSON.parse(req.responseText) : null; } catch (e) {}
-    finish(d && d.stopTimes ? d.stopTimes : null);
+    finish(d && (d.stopTimes || (d.length !== undefined ? d : null)));
   };
   req.onerror = function () { finish(null); };
   req.timeout = ANY_WAIT;
@@ -1123,94 +1126,157 @@ function askAnywhere(query, cb) {
   req.send();
 }
 // Names from anywhere in the world, in the letters the face's own fonts
-// draw: capitals, digits and a little punctuation. Accents fold away,
-// apostrophes go, a slash or a plus reads as and, and the rest is dropped.
+// draw: capitals, digits and a little punctuation. Accents fold away, Greek,
+// Cyrillic and Korean are spelt out, apostrophes go, a slash or a plus reads
+// as and, and the rest is dropped; a name with next to nothing left is none.
+var SPELL = {}, HANGUL = [
+  'G KK N D TT R M B PP S SS  J JJ CH K T P H'.split(' '),
+  'A AE YA YAE EO E YEO YE O WA WAE OE YO U WO WE WI YU EU UI I'.split(' '),
+  ' K K K N N N T L K M L L L P L M P P T T NG T T K T P T'.split(' ')];
+(function (list) {
+  list.split(' ').forEach(function (x) { SPELL[x.charAt(0)] = x.slice(1); });
+})('\u0391A \u0392V \u0393G \u0394D \u0395E \u0396Z \u0397I \u0398TH \u0399I \u039aK \u039bL \u039cM \u039dN \u039eX \u039fO \u03a0P \u03a1R \u03a3S \u03a4T \u03a5Y \u03a6F \u03a7CH \u03a8PS \u03a9O '
+  + '\u0410A \u0411B \u0412V \u0413G \u0414D \u0415E \u0416ZH \u0417Z \u0418I \u0419Y \u041aK \u041bL \u041cM \u041dN \u041eO \u041fP \u0420R \u0421S \u0422T \u0423U \u0424F \u0425KH \u0426TS \u0427CH \u0428SH \u0429SHCH \u042aA \u042bY \u042c \u042dE \u042eYU \u042fYA \u0404YE \u0406I \u0407YI \u0490G \u0408J \u0409LJ \u040aNJ \u040bC \u0402DJ \u040fDZ '
+  + '\u00c6AE \u00d8O \u0152OE \u0141L \u0110D \u00d0D \u00deTH \u0131I \u00dfSS \u1e9eSS \u018fA');
+function spell(c) {
+  var n = c.charCodeAt(0) - 0xac00;
+  if (n >= 0 && n < 11172) return HANGUL[0][Math.floor(n / 588)] + HANGUL[1][Math.floor(n % 588 / 28)] + HANGUL[2][n % 28];
+  return SPELL[c] !== undefined ? SPELL[c] : c;
+}
 function plain(text, keep) {
   var t = String(text || '').toUpperCase();
+  t = t.replace(/\u039f[\u03a5\u038e]/g, 'OU').replace(/[\u00c0-\uffff]/g, spell);   // whole letters first: folding would take a Korean one apart
   try { t = t.normalize('NFD').replace(/[\u0300-\u036f]/g, ''); } catch (e) {}
-  t = t.replace(/\u00df/g, 'SS').replace(/\u00c6/g, 'AE').replace(/\u00d8/g, 'O').replace(/\u0152/g, 'OE')
-    .replace(/\u0141/g, 'L').replace(/\u0110/g, 'D').replace(/\u00de/g, 'TH').replace(/\u0131/g, 'I');
-  t = t.replace(/\u2019/g, "'");
+  t = t.replace(/[\u00c0-\uffff]/g, spell);
+  t = t.replace(/\u2019/g, "'").replace(/[\u2010-\u2015]/g, '-');
   if (!keep) t = t.replace(/'/g, '');   // MCDONALDS, not MCDONALD S
   if (keep) t = t.replace(/\s*[\/+]\s*/g, ' & ');
-  return t.replace(keep ? /[^A-Z0-9&.:', -]+/g : /[^A-Z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
+  var lost = (t.match(/[\u0370-\uffff]/g) || []).length, kept = (t.match(/[A-Z]/g) || []).length;
+  if (keep && lost && kept < 3) return '';
+  t = t.replace(keep ? /[^A-Z0-9&.:', -]+/g : /[^A-Z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return keep ? ends(t) : t;
 }
-// A route's badge: its short name, else the first word of its long one.
+// Nothing left hanging at either end of a name: RENE-LEVESQUE, not RENE-LEVESQUE &.
+function ends(t) { return t.replace(/^[&.:', -]+/, '').replace(/[&:', -]+$/, ''); }
+// Where it's going, in the watch's TO_MAX: what comes after TOWARDS, without
+// its VIA, the route's own number, or the city the stop's own name starts with (ZURICH, SEEBACH).
+// Too long still, it loses the little words, then the part after a dash,
+// then whole words from the end.
+var LITTLE = / (DE|LA|LE|LES|DU|DES|DEL|DI|DO|DA|DOS|DAS|OF|THE|VON|VAN|DER|D|L)(?= )/g;
+function anyTo(headsign, stop, route) {
+  var t = plain(headsign, true).replace(/^.* TOWARDS? /, '').replace(/^.*\bLINE TO /, '').replace(/^S & U /, '').replace(/(.) VIA .*$/, '$1');
+  t = t.replace(/[ (-]*VIA$/, '');
+  var first = t.split(/[ :]/)[0], bare = function (x) { return x.replace(/^[A-Z]*0*/, ''); };
+  if (first === route || (/^\d/.test(first) && bare(first) === bare(route))) t = ends(t.slice(first.length));   // 60 - DOWNTOWN, on the 60
+  if (!/[A-Z]/.test(t) || (/^[A-Z]?\d+$/.test(t) && bare(t) === bare(route))) return '';   // no place at all
+  var city = /^([^,]+), /.exec(t);
+  if (city && stop.indexOf(city[1] + ',') === 0) t = t.slice(city[0].length);
+  if (t.length > TO_MAX) t = t.replace(/\bSTATION\b/g, 'STN').replace(/\bCENT(RE|ER)\b/g, 'CTR').replace(/\bTERMINAL\b/g, 'TERM').replace(/\bINTERNATIONAL\b/g, 'INTL');
+  var word = t.split(' ')[0];
+  if (t.length > TO_MAX && word.length > 3 && word !== t && stop.split(/,? /)[0] === word) t = ends(t.slice(word.length));
+  if (t.length > TO_MAX) t = t.replace(LITTLE, '');
+  if (t.length > TO_MAX) {
+    var at = Math.max(t.lastIndexOf(' - ', TO_MAX), t.lastIndexOf(', ', TO_MAX), t.lastIndexOf(': ', TO_MAX), t.lastIndexOf('-', TO_MAX));
+    if (at >= 4) t = t.slice(0, at);
+  }
+  return trail(goingTo(t));
+}
+function trail(t) { return ends(t.replace(/( (&|-|AT|TO|OPP|BY|AND|ESQ\.?|DE|LA|LE|DU|DES|DEL|DO|DA|OF|THE|D))+$/, '')); }
+// The stop's name: without its platform, and too long, without a city that
+// where its buses go starts with too.
+var NAME_MAX = 23;
+function anyStop(name, heads) {
+  var t = plain(name, true).replace(/[ ,-]+(STAND|PLATFORM|PLAT|BAY|GATE|QUAI|STEIG|GLEIS) [A-Z0-9]{1,3}$/, '');
+  function shared(city) {   // how many places its buses go start with it too
+    var places = {};
+    heads.forEach(function (h) { h = plain(h, true); if (h.indexOf(city) === 0) places[h] = true; });
+    return Object.keys(places).length;
+  }
+  if (t.length > NAME_MAX) {
+    var comma = /^[^,]+, /.exec(t), word = /^[^ ,]{5,} /.exec(t), dash = t.lastIndexOf(' - ', NAME_MAX);
+    if (comma && shared(comma[0])) t = t.slice(comma[0].length);
+    else if (dash >= 4) t = t.slice(0, dash);
+    else if (word && shared(word[0]) > 1) t = t.slice(word[0].length);
+  }
+  return trail(fitName(t));
+}
+// A route's badge: its short name, else the first word of its long one. A
+// long number is a run's, not a route's; that, or no name the face can draw,
+// goes by what it is.
+var KINDS = { BUS: 'BUS', COACH: 'BUS', TRAM: 'TRAM', SUBWAY: 'METRO', FERRY: 'FERRY', AIRPLANE: 'FLIGHT', FUNICULAR: 'LIFT', AERIAL_LIFT: 'LIFT' };
 function anyRoute(st) {
-  return plain(st.routeShortName || st.displayName || st.routeLongName).split(' ')[0].slice(0, 6) || '?';
+  var name = plain(st.routeShortName || st.displayName || st.routeLongName), word = name.split(' ')[0];
+  // S 1, RE 5: a letter or three and its number are one name.
+  var two = /^([A-Z]{1,3}) (\d{1,3}[A-Z]?)\b/.exec(name);
+  if (two) word = two[1] + two[2];
+  if (!word || /^\d{5,}$/.test(word)) return KINDS[st.mode] || 'TRAIN';
+  return word.length <= 8 ? word : word.slice(0, 6);
 }
-function flickAnywhere(pos) {
-  var lat = pos.coords.latitude, lon = pos.coords.longitude;
+// The stop the last answer was for, for the watch's re-checks: asked again by
+// its id alone, no fix and no location.
+var lastAny = null;
+function flickAnywhere(pos, quiet) {
+  if (quiet) return lastAny ? anyDepartures([lastAny.stop], lastAny.reach, true) : sendNothing(true, true);
+  lastAny = null;
+  var lat = pos.coords.latitude, lon = pos.coords.longitude, la = +lat.toFixed(3), lo = +lon.toFixed(3);
   var reach = Math.min(Math.max(pos.coords.accuracy || 0, 0), MAX_REACH);
-  var now = new Date();
+  var wide = ANY_BOX / Math.max(Math.cos(la * Math.PI / 180), 0.1);
   console.log('headway: asking Transitous');
-  askAnywhere('center=' + lat.toFixed(3) + ',' + lon.toFixed(3) + '&radius=' + ANY_RADIUS + '&n=' + ANY_N, function (got) {
-    if (!got || !got.length) return sendNothing(false);
-    var byId = {}, ranked = [], colours = {}, seen = {}, all = [];
-    function take(list) {
-      list.forEach(function (st) {
-        var p = st.place || {};
-        if (!p.stopId || st.cancelled || st.tripCancelled || p.cancelled || p.pickupType === 'NOT_ALLOWED') return;
-        var key = st.tripId + '|' + p.stopId;
-        if (seen[key]) return;
-        seen[key] = true;
-        if (!byId[p.stopId]) {
-          byId[p.stopId] = { id: p.stopId, name: plain(p.name, true) };
-          ranked.push({ id: p.stopId, d: metres(lat, lon, p.lat, p.lon), lat: p.lat, lon: p.lon, station: plain(p.name, true) });
-        }
-        var route = anyRoute(st);
-        if (!colours[route]) colours[route] = parseInt(st.routeColor || '888888', 16) || 0x888888;
-        var at = new Date(p.departure || p.scheduledDeparture).getTime();
-        if (isNaN(at)) return;
-        all.push({ ms: at, route: route, to: goingTo(st.headsign), live: !!st.realTime, sid: p.stopId });
-      });
-    }
-    function answer() {
-      ranked.sort(function (a, b) { return a.d - b.d; });
-      var best = ranked[0];
-      if (best.d > cdRange()) {
-        console.log('headway: nearest stop ' + Math.round(best.d) + ' m off, past the range of ' + cdRange());
-        return sendNothing(false);
-      }
-      var here = best.d <= Math.max(HERE_M, reach);
-      var near = {};
-      // The stop's twin across the road, and the stops Transitous names the
-      // same (a station's platforms), go with it.
-      ranked.forEach(function (st) {
-        if (metres(best.lat, best.lon, st.lat, st.lon) <= TWIN || st.station === best.station) near[st.id] = true;
-      });
-      var group = {};
-      ranked.forEach(function (st) {
-        if (near[st.id] || st.d <= best.d + reach) group[st.id] = true;
-      });
-      // Today's departures from the minute just gone; when there are none,
-      // those of the first day ahead with any, as for the face's own systems.
-      // Transitous gives each as a moment, which the watch counts to as it is.
-      var deps = [], fromAt = Math.floor(now.getTime() / 60000) * 60 - 60;
-      all.sort(function (a, b) { return a.ms - b.ms; });
-      var first = all.filter(function (d) { return group[d.sid] && d.ms >= fromAt * 1000; })[0];
-      var day = first ? ymd(new Date(first.ms)) : '';
-      all.forEach(function (d) {
-        var at = Math.floor(d.ms / 60000) * 60;
-        if (!group[d.sid] || at < fromAt || ymd(new Date(d.ms)) !== day) return;
-        deps.push({ at: at, route: d.route, to: d.to, live: d.live, near: !!near[d.sid], sid: d.sid });
-      });
-      if (!deps.length) return sendNothing(false);
-      deps.sort(function (a, b) { return a.at - b.at || (a.route < b.route ? -1 : a.route > b.route ? 1 : 0); });
-      answerStop({ deps: deps, title: byId[best.id].name, best: best, reach: reach,
-        liveSys: false, colour: function (r) { return colours[r] || 0x888888; } });
-    }
-    take(got);
-    var best = ranked.slice().sort(function (a, b) { return a.d - b.d; })[0];
-    var atIt = best && best.d <= Math.max(HERE_M, reach);
-    var there = all.filter(function (d) { return best && d.sid === best.id; }).length;
-    if (!atIt || there >= 3) return answer();
-    // At a stop the first answer spread thin: ask again by the stop alone,
-    // which sends no location at all.
-    askAnywhere('stopId=' + encodeURIComponent(best.id) + '&n=' + ANY_STOP_N, function (more) {
-      if (more) take(more);
-      answer();
+  askAnywhere('v1/map/stops?min=' + (la - ANY_BOX).toFixed(4) + ',' + (lo - wide).toFixed(4) + '&max=' + (la + ANY_BOX).toFixed(4) + ',' + (lo + wide).toFixed(4) + '&language=en', function (got) {
+    if (!got) return sendNothing(true);
+    var ranked = got.filter(function (st) { return st.stopId; }).map(function (st) {
+      return { id: st.stopId, d: metres(lat, lon, st.lat, st.lon), lat: st.lat, lon: st.lon };
+    }).sort(function (a, b) { return a.d - b.d; });
+    // The nearest, and in case nothing leaves it the next ones that aren't its twins.
+    var tries = [];
+    ranked.forEach(function (st) {
+      if (st.d <= cdRange() && tries.length < ANY_TRIES && !tries.some(function (o) { return metres(o.lat, o.lon, st.lat, st.lon) <= TWIN; })) tries.push(st);
     });
+    if (!tries.length) return sendNothing(false);
+    anyDepartures(tries, reach, false);
+  });
+}
+function anyDepartures(tries, reach, quiet) {
+  var best = tries[0], wide = Math.max(TWIN, Math.round(reach));
+  askAnywhere('v6/stoptimes?stopId=' + encodeURIComponent(best.id) + '&radius=' + wide + '&n=' + ANY_N + '&withAlerts=false&language=en', function (got) {
+    if (!got) return sendNothing(true, quiet);
+    var now = Math.floor(Date.now() / 60000) * 60, seen = {}, colours = {}, heads = [], all = [], own = null, live = false;
+    got.forEach(function (st) {
+      var p = st.place || {}, key = st.tripId + '|' + p.stopId, at = new Date(p.departure || p.scheduledDeparture).getTime();
+      if (!p.stopId || isNaN(at) || st.cancelled || st.tripCancelled || p.cancelled || p.pickupType === 'NOT_ALLOWED' || seen[key]) return;
+      seen[key] = true;
+      at = Math.floor(at / 60000) * 60;
+      if (at < now - 60) return;
+      var off = metres(best.lat, best.lon, p.lat, p.lon);
+      if (!own || off < own.off) own = { off: off, name: p.name };
+      if (st.realTime) live = true;
+      heads.push(st.headsign);
+      all.push({ st: st, at: at, off: off });
+    });
+    if (!all.length) {
+      if (quiet) return sendNothing(true, true);
+      return tries.length > 1 ? anyDepartures(tries.slice(1), reach, false) : sendNothing(false);
+    }
+    all.sort(function (a, b) { return a.at - b.at; });
+    // One night's service: to four the next morning, and on past it while
+    // buses keep coming, so midnight cuts nothing off. The answer reaching
+    // past that is what says the last one is the last.
+    var end = new Date(all[0].at * 1000);
+    if (end.getHours() >= 4) end.setDate(end.getDate() + 1);
+    end.setHours(4, 0, 0, 0);
+    var until = end.getTime() / 1000, prev = all[0].at, deps = [], over = false, full = plain(own.name, true);
+    all.forEach(function (d) {
+      if (over || (d.at >= until && d.at - prev >= 3 * 3600)) { over = true; return; }
+      prev = d.at;
+      var route = anyRoute(d.st);
+      if (!colours[route]) colours[route] = parseInt(d.st.routeColor || '888888', 16) || 0x888888;
+      deps.push({ at: d.at, route: route, to: anyTo(d.st.headsign, full, route), live: !!d.st.realTime, near: d.off <= TWIN || d.st.place.name === own.name,
+        other: d.st.mode !== 'BUS' && d.st.mode !== 'COACH' });
+    });
+    deps.sort(function (a, b) { return a.at - b.at || (a.route < b.route ? -1 : a.route > b.route ? 1 : 0); });
+    lastAny = { stop: best, reach: reach };
+    answerStop({ deps: deps, title: anyStop(own.name, heads), best: best, reach: reach, today: over && deps[0].at - now < 12 * 3600,
+      timetable: live, liveSys: live, quiet: quiet, colour: function (r) { return colours[r] || 0x888888; } });
   });
 }
 
@@ -1246,7 +1312,7 @@ function answerAt(pos, quiet, again) {
     var sys = systemAt(lat, lon);
     // Outside every system the face knows, Transitous answers, if the
     // wearer has turned it on; never by default.
-    var elsewhere = function () { return !quiet && anywhere() ? flickAnywhere(pos) : sendNothing(quiet, quiet); };
+    var elsewhere = function () { return anywhere() ? flickAnywhere(pos, quiet) : sendNothing(quiet, quiet); };
     if (!sys || !sys.data) return elsewhere();
     getIndex(sys, function (index) {
       if (!index) return sendNothing(true, quiet);

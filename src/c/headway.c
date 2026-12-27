@@ -186,6 +186,12 @@ static int yard_out(void) {
 #define STOPCD_KEY 5
 #define ROW_TIMETABLE 1   // the system has live times and this has none
 #define ROW_LAST 2        // the day's last to there
+#ifdef PBL_PLATFORM_APLITE
+#define LAST_WORD(d) "LAST BUS"
+#else
+#define ROW_OTHER 4       // and it's no bus: a train, a tram, a ferry
+#define LAST_WORD(d) ((d)->flags & ROW_OTHER ? "LAST ONE" : "LAST BUS")
+#endif
 typedef struct { int32_t at; uint8_t col[3], flags; char routes[12], to[20]; } CdRow;   // routes: 2,5
 static struct {
   uint8_t n, cur;      // cur: the row chosen
@@ -1651,7 +1657,7 @@ static int row_end(const Frame *fr, int y, int h) {
 static struct {
   int n, nb;
   struct { const char *t; GFont f; int16_t x, y; bool dim; } l[LN_MAX];   // x, y on the screen
-  struct { char t[8]; int16_t x, y, w, gx, gy; uint8_t col; } b[BD_MAX];
+  struct { char t[10]; int16_t x, y, w, gx, gy; uint8_t col; } b[BD_MAX];
   char to[2][25], num[2][8], name[24], note[16], alt[28], day[10], clock[10];
 } s_ln;
 static int cap_of(GFont f) { return barlow_metrics(measure("8", f).h).cap; }
@@ -2270,8 +2276,9 @@ static struct {
 // for each bus shown where it's going and its badges.
 // TO TRANSIT CENTER and its badges, ending at the outer edge, in the room
 // from start.
-static void layout_to(int k, int i, const Frame *fr, int start, int y) __attribute__((noinline));
-static void layout_to(int k, int i, const Frame *fr, int start, int y) {
+// True when the place lost a word to the room it had.
+static bool layout_to(int k, int i, const Frame *fr, int start, int y) __attribute__((noinline));
+static bool layout_to(int k, int i, const Frame *fr, int start, int y) {
   const CdRow *d = &s_cd.d[i];
   int x = row_end(fr, y, BADGE_H), nb = 0;
   // The last badge is the outermost, so from the end of the list.
@@ -2289,15 +2296,17 @@ static void layout_to(int k, int i, const Frame *fr, int start, int y) {
   }
   x -= sc(2);
   char *to = s_ln.to[k];
-  if (!d->to[0]) return;
+  if (!d->to[0]) return false;
   snprintf(to, sizeof(s_ln.to[k]), "TO %s", d->to);
   if (run_w(to, s_f_to, false, 0) > x - start) {
     char *c = find_last(to, ' ');   // no strstr: newlib's costs the Classic a kilobyte
     if (!strcmp(c, " CENTER")) strcpy(c, " CTR");
   }
   if (run_w(to, s_f_to, false, 0) > x - start) memmove(to, to + 3, strlen(to + 3) + 1);   // the TO goes before a word of the place does
+  const size_t had = strlen(to);
   fit(to, s_f_to, x - start);
   line_put(to, s_f_to, x, y + (BADGE_H - cap_of(s_f_to)) / 2, false);
+  return strlen(to) < had;
 }
 
 static const char *const DAYS[7] = { "SUNDAY", "MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY" };
@@ -2306,7 +2315,9 @@ static const char *const DAYS[7] = { "SUNDAY", "MONDAY", "TUESDAY", "WEDNESDAY",
 static void layout_stop(const struct tm *t, const Frame *fr, const Frame *band, int band_top, int foot) __attribute__((noinline));
 static void layout_stop(const struct tm *t, const Frame *fr, const Frame *band, int band_top, int foot) {
   s_ln.n = s_ln.nb = 0;
-  const int to_y = s_bk.block_y - TO_GAP - BADGE_H;
+  // Over the block, and over the date where the block is the shorter: an
+  // hour off, the Classic's clock time is.
+  const int to_y = (s_bk.show_date && s_bk.dow_y < s_bk.block_y ? s_bk.dow_y - 1 : s_bk.block_y) - TO_GAP - BADGE_H;
   const int cl = cap_of(s_f_label), big = cap_of(s_f_bigdate), note_y = to_y - LINE_GAP - cl, name_y = note_y - LINE_GAP - cl - 1;
   const int date_end = s_bk.show_date ? fr->start + s_bk.date_w + sc(1) : fr->start;
   // The modules: their figures on the note's line, their icons on the name's.
@@ -2349,14 +2360,20 @@ static void layout_stop(const struct tm *t, const Frame *fr, const Frame *band, 
     for (int k = 0; k < 2; k++) {
       const int i = k ? s_cd_two : s_cd_cur;
       const int y = foot - tall - (k ? 0 : tall + LINE_GAP + 1), ny = y + BADGE_H + sc(3);
-      layout_to(k, i, fr, k ? date_end : mod_end, y);
+      const int n = s_ln.n, nb = s_ln.nb;
+      if (layout_to(k, i, fr, k ? date_end : mod_end, y)) {
+        // Where it's going comes before the date or the modules beside it.
+        if (k) s_bk.show_date = false; else s_md.n = 0;
+        s_ln.n = n; s_ln.nb = nb;
+        layout_to(k, i, fr, fr->start, y);
+      }
       const int m = (int)((s_cd.d[i].at - (s_now - t->tm_sec)) / 60);
       if (m <= 0) strcpy(s_ln.num[k], "NOW"); else snprintf(s_ln.num[k], sizeof(s_ln.num[k]), "%d MIN", m);
       const int x = line_put(s_ln.num[k], s_f_bigdate, row_end(fr, ny, big), ny, false) - sc(4);
       if (!(s_cd.d[i].flags & ROW_LAST)) continue;
       // LAST BUS before its minutes, on their baseline. The lower one is
       // beside the date, which gives way.
-      const int lx = line_put("LAST BUS", s_f_to, x, ny + big - cap_of(s_f_to), false);
+      const int lx = line_put(LAST_WORD(&s_cd.d[i]), s_f_to, x, ny + big - cap_of(s_f_to), false);
       if (k && lx < date_end + sc(4)) s_bk.show_date = false;
     }
     return;
@@ -2365,7 +2382,7 @@ static void layout_stop(const struct tm *t, const Frame *fr, const Frame *band, 
   // One note, and only when it's news: the last bus, a time that's only the
   // timetable's, how far the stop is.
   s_ln.note[0] = 0;
-  if (d->flags & ROW_LAST) strcpy(s_ln.note, "LAST BUS");
+  if (d->flags & ROW_LAST) strcpy(s_ln.note, LAST_WORD(d));
   else if ((d->flags & ROW_TIMETABLE) && d->at - s_now < 30 * 60) strcpy(s_ln.note, "SCHEDULED");
   else if (s_cd.dist > 0) format_dist(s_ln.note, sizeof(s_ln.note), s_cd.dist);
   if (note_y >= band_top) line_put(s_ln.note, s_f_to, row_end(fr, note_y, cl), note_y - 1, false);
