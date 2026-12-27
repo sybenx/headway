@@ -22,6 +22,10 @@ First, turn on "Flick anywhere, with Transitous" in Headway's settings. Each fli
 
 Data from transitous.org/sources and OpenStreetMap.
 
+## Release notes (1.37.0)
+
+Flick just as your bus pulls out and you now get the next one. With "Flick anywhere, with Transitous" on, busy city centres show the stop you're at, Greek, Cyrillic and Korean names are readable, and departures after midnight appear, with the night's last one marked.
+
 ## Release notes (1.36.0)
 
 In Logan, a Green or Blue Loop that's late but still at its bay now says so.
